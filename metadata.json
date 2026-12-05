@@ -1,0 +1,6 @@
+{
+  "name": "MY SUPER MART",
+  "description": "A 3D hybrid-casual arcade supermarket tycoon where you restock shelves, ring up shoppers, hire staff, and expand your bustling mart.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
