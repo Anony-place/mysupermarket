@@ -26,7 +26,7 @@ export const PauseModal: React.FC<PauseModalProps> = ({
           MEGA PLAZA PAUSED
         </h2>
         <p className="mt-1 text-center text-xs font-bold text-slate-500">
-          Day {hud.dayNumber} · Level {hud.level} · ${hud.cash.toLocaleString()}
+          {hud.starRating.toFixed(1)}★ · {hud.storeStage.title} · ${hud.cash.toLocaleString()}
         </p>
 
         <div className="mt-5 flex flex-col gap-2.5">

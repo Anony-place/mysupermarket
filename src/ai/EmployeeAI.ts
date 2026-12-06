@@ -34,6 +34,9 @@ export class MarketEmployee {
 
   private path: Waypoint2D[] = [];
   private workTimer = 0;
+  public idleSec = 0;
+  public isSleeping = false;
+  private wakeFlashSec = 0;
 
   constructor(role: EmployeeRole, spawnX: number, spawnZ: number) {
     this.role = role;
@@ -120,6 +123,49 @@ export class MarketEmployee {
   public setWorkTimer(sec: number): void {
     this.workTimer = sec;
   }
+
+  public markIdle(dt: number, playerPos?: THREE.Vector3): void {
+    if (this.wakeFlashSec > 0) {
+      this.wakeFlashSec = Math.max(0, this.wakeFlashSec - dt);
+      if (this.wakeFlashSec <= 0) {
+        this.rig.setBubble(null);
+      }
+      return;
+    }
+    this.idleSec += dt;
+    if (this.idleSec >= 4.5) {
+      this.isSleeping = true;
+      this.rig.setMoodPose('sleepy_nod');
+      this.rig.setBubble('Zzz...', '#e0e7ff', '#4338ca');
+      if (playerPos) {
+        const dist = Math.hypot(
+          playerPos.x - this.rig.group.position.x,
+          playerPos.z - this.rig.group.position.z,
+        );
+        if (dist < 2.45) {
+          this.wakeUp(true);
+        }
+      }
+    } else {
+      this.rig.setMoodPose('normal');
+      this.rig.setBubble(null);
+    }
+  }
+
+  public wakeUp(showExclaim = false): boolean {
+    const wasSleeping = this.isSleeping;
+    this.idleSec = 0;
+    this.isSleeping = false;
+    this.rig.setMoodPose('normal');
+    if (wasSleeping) {
+      this.rig.playEmote('startle_jump', 0.44);
+      if (showExclaim) {
+        this.rig.setBubble('AWAKE!', '#fef3c7', '#b45309');
+        this.wakeFlashSec = 1.1;
+      }
+    }
+    return wasSleeping;
+  }
 }
 
 export class EmployeeManager {
@@ -173,6 +219,7 @@ export class EmployeeManager {
     onCashCollected: (amount: number, x: number, z: number) => void,
     onDriveThruServed: (revenue: number) => void,
     onSpillCleaned: () => void,
+    playerPos?: THREE.Vector3,
   ): void {
     const moveSpeed = getStaffSpeed(save.upgrades.staffSpeed);
     const scanSpeed = getCheckoutSpeedMultiplier(save.upgrades.checkoutSpeed) * 0.92;
@@ -208,21 +255,24 @@ export class EmployeeManager {
         cashier.rig.group.position.z - lane.cashierStand.z,
       );
       if (dist > 0.4) {
+        cashier.wakeUp();
         cashier.state = 'MOVING';
         cashier.setPathTo(lane.cashierStand.x, lane.cashierStand.z);
         cashier.stepMovement(dt, moveSpeed);
       } else {
         cashier.rig.faceDirection(-1, 0, dt);
-        cashier.rig.updateAnimation(dt, 0, false);
         const front = customers.getFrontPayingCustomer(bestLane);
         if (front) {
+          cashier.wakeUp();
           cashier.state = 'WORKING';
           cashier.rig.setBubble('SCAN', '#dcfce7', '#15803d');
-          customers.processCheckoutScan(bestLane, dt, scanSpeed, save, fever2x, checkoutCallbacks);
+          const sold = customers.processCheckoutScan(bestLane, dt, scanSpeed, save, fever2x, checkoutCallbacks);
+          if (sold) cashier.rig.playEmote('happy_hop', 0.34);
         } else {
           cashier.state = 'IDLE';
-          cashier.rig.setBubble(null);
+          cashier.markIdle(dt, playerPos);
         }
+        cashier.rig.updateAnimation(dt, 0, false);
       }
     }
 
@@ -252,6 +302,7 @@ export class EmployeeManager {
         }
 
         if (urgent) {
+          stocker.wakeUp();
           claimedDepts.add(urgent);
           stocker.targetDept = urgent;
           stocker.state = 'FETCHING_STOCK';
@@ -259,7 +310,7 @@ export class EmployeeManager {
           stocker.setPathTo(def.warehouseX, def.warehouseZ + 1.2);
           stocker.rig.setBubble('STOCKING', '#dbeafe', '#1d4ed8');
         } else {
-          stocker.rig.setBubble(null);
+          stocker.markIdle(dt, playerPos);
           stocker.rig.updateAnimation(dt, 0, false);
         }
       } else if (stocker.state === 'FETCHING_STOCK') {
@@ -302,6 +353,7 @@ export class EmployeeManager {
               0.3,
             );
             this.vfx.spawnFloatingText(def.shelfX, 2.2, def.shelfZ, `+${put}`, def.accentHex);
+            stocker.rig.playEmote('happy_hop', 0.34);
           }
           const leftover = stocker.carryingCount - put;
           if (leftover > 0) save.warehouseStock[dept] += leftover;
@@ -331,6 +383,7 @@ export class EmployeeManager {
         }
 
         if (chosenStationDept) {
+          baker.wakeUp();
           const st = this.world.stations.get(chosenStationDept)!;
           const inputDef = getDepartmentDef(st.inputDept);
           baker.targetDept = chosenStationDept;
@@ -338,7 +391,7 @@ export class EmployeeManager {
           baker.setPathTo(inputDef.warehouseX, inputDef.warehouseZ + 1.2);
           baker.rig.setBubble('BAKING', '#ffedd5', '#c2410c');
         } else {
-          baker.rig.setBubble(null);
+          baker.markIdle(dt, playerPos);
           baker.rig.updateAnimation(dt, 0, false);
         }
       } else if (baker.state === 'FETCHING_STOCK') {
@@ -393,27 +446,31 @@ export class EmployeeManager {
 
       if (driveThru.hasCarWaitingAtWindow() || dtStaff.state === 'WORKING') {
         if (distToWindow > 0.45) {
+          dtStaff.wakeUp();
           dtStaff.state = 'MOVING';
           dtStaff.setPathTo(mat.x, mat.z);
           dtStaff.stepMovement(dt, moveSpeed * 1.05);
         } else {
           dtStaff.rig.faceDirection(1, 0, dt);
-          dtStaff.rig.updateAnimation(dt, 0, false);
           if (driveThru.hasCarWaitingAtWindow()) {
+            dtStaff.wakeUp();
             dtStaff.state = 'WORKING';
             dtStaff.rig.setBubble('DRIVE-THRU', '#dcfce7', '#15803d');
             const rev = driveThru.processService(dt, scanSpeed, save, fever2x);
             if (rev > 0) {
+              dtStaff.rig.playEmote('happy_hop', 0.34);
               onDriveThruServed(rev);
             }
           } else {
             dtStaff.state = 'IDLE';
-            dtStaff.rig.setBubble(null);
+            dtStaff.markIdle(dt, playerPos);
           }
+          dtStaff.rig.updateAnimation(dt, 0, false);
         }
       } else {
         // Sweep any giant cash towers while Drive-Thru is clear!
         if (this.world.driveThruCashAmount > 0) {
+          dtStaff.wakeUp();
           const collected = this.world.collectDriveThruCash();
           if (collected > 0) {
             onCashCollected(collected, this.world.driveThruCashPos.x, this.world.driveThruCashPos.z);
@@ -421,6 +478,7 @@ export class EmployeeManager {
         }
         const richLane = this.world.checkouts.find((l) => l.unlocked && l.cashPileAmount >= 40);
         if (richLane) {
+          dtStaff.wakeUp();
           dtStaff.state = 'COLLECTING_CASH';
           dtStaff.setPathTo(richLane.cashPilePos.x, richLane.cashPilePos.z);
           dtStaff.rig.setBubble('CASH RUN', '#dcfce7', '#15803d');
@@ -436,7 +494,7 @@ export class EmployeeManager {
           dtStaff.setPathTo(mat.x, mat.z);
           dtStaff.stepMovement(dt, moveSpeed);
         } else {
-          dtStaff.rig.setBubble(null);
+          dtStaff.markIdle(dt, playerPos);
           dtStaff.rig.updateAnimation(dt, 0, false);
         }
       }
@@ -481,6 +539,27 @@ export class EmployeeManager {
             security.targetSpillId = null;
             security.state = 'IDLE';
             security.setWorkTimer(0.45);
+          }
+        }
+      } else if (this.world.litterItems.length > 0) {
+        const litter = this.world.litterItems[0];
+        if (security.targetSpillId !== -litter.id) {
+          security.targetSpillId = -litter.id;
+          security.state = 'MOVING';
+          security.setPathTo(litter.x, litter.z);
+          security.rig.setBubble('SWEEPING', '#dcfce7', '#15803d');
+        }
+        const arrived = security.stepMovement(dt, moveSpeed);
+        if (arrived) {
+          if (security.tickWorkTimer(dt)) {
+            this.world.removeLitter(litter.id);
+            this.sound.playLitterScoop();
+            this.vfx.spawnBurst(litter.x, 0.3, litter.z, 0x22c55e, 7);
+            save.trashCleaned += 1;
+            save.cleanliness = Math.min(100, save.cleanliness + 4);
+            security.targetSpillId = null;
+            security.state = 'IDLE';
+            security.setWorkTimer(0.4);
           }
         }
       } else {

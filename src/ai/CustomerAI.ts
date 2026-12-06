@@ -10,15 +10,29 @@ import { MarketWorld } from '../world/MarketWorld';
 import {
   DEPARTMENT_DEFS,
   PRICE_TIER_CONFIG,
+  getCustomerSpawnInterval,
   getDepartmentDef,
   getDepartmentPlotMultiplier,
   getEffectivePriceMultiplier,
   getRetailPrice,
+  getRushHourCapacityBonus,
 } from '../systems/marketEconomy';
 import { getPerkDef } from '../systems/commercialContent';
 import { Waypoint2D, buildMarketPath } from '../systems/navigation';
 import { VFXManager } from '../vfx/VFXManager';
 import { SoundEngine } from '../audio/SoundEngine';
+import {
+  CharacterEmote,
+  EmoteAudioCue,
+  ImpatienceStage,
+  ShopperEmoteRoll,
+  getImpatienceStage,
+  getImpatienceVisuals,
+  getNextQueueEmoteDelay,
+  pickCheckoutVictoryEmote,
+  pickQueueIdleEmote,
+  pickShelfGrabEmote,
+} from '../systems/shopperEmotes';
 
 const SHIRT_PALETTE = [0xef4444, 0x3b82f6, 0x10b981, 0xa855f7, 0xf97316, 0xec4899, 0x06b6d4, 0xeab308];
 const PANTS_PALETTE = [0x1e293b, 0x334155, 0x1d4ed8, 0x475569];
@@ -39,6 +53,10 @@ export class MarketCustomer {
   public maxPatienceSec = 36;
   public scanProgress = 0;
   public stateTimer = 0;
+  public impatienceStage: ImpatienceStage = 0;
+  public lastEmote: CharacterEmote = 'none';
+  public queueEmoteCooldown = 1.8 + Math.random() * 2.2;
+  public emoteBubbleLockSec = 0;
 
   private cartMesh: THREE.Group | null = null;
   private cartItemsGroup = new THREE.Group();
@@ -87,9 +105,17 @@ export class MarketCustomer {
     this.path = buildMarketPath(this.rig.group.position.x, this.rig.group.position.z, x, z);
   }
 
+  public syncCartAnimation(): void {
+    if (!this.cartMesh) return;
+    const wheelie = this.rig.getCartWheelieTilt();
+    this.cartMesh.rotation.x = -wheelie;
+    this.cartMesh.position.y = wheelie * 0.24;
+  }
+
   public stepMovement(dt: number): { arrived: boolean; speed: number } {
     if (this.path.length === 0) {
       this.rig.updateAnimation(dt, 0, Boolean(this.cartMesh));
+      this.syncCartAnimation();
       return { arrived: true, speed: 0 };
     }
     const target = this.path[0];
@@ -103,6 +129,7 @@ export class MarketCustomer {
       pos.z = target.z;
       this.path.shift();
       this.rig.updateAnimation(dt, 0, Boolean(this.cartMesh));
+      this.syncCartAnimation();
       return { arrived: this.path.length === 0, speed: 0 };
     }
 
@@ -111,6 +138,7 @@ export class MarketCustomer {
     pos.z += (dz / dist) * step;
     this.rig.faceDirection(dx, dz, dt);
     this.rig.updateAnimation(dt, this.speed, Boolean(this.cartMesh));
+    this.syncCartAnimation();
     return { arrived: false, speed: this.speed };
   }
 }
@@ -143,19 +171,41 @@ export class CustomerManager {
     this.sound = sound;
   }
 
-  public getMaxCapacity(save: SaveState): number {
+  public getMaxCapacity(save: SaveState, rushActive = false): number {
     const unlockedDepts = DEPARTMENT_DEFS.filter((d) => save.unlockedZones.includes(d.zoneId)).length;
     const unlockedLanes = this.world.checkouts.filter((l) => l.unlocked).length;
-    return Math.min(
+    if (unlockedDepts === 0 || unlockedLanes === 0) return 0;
+    const baseCap = Math.min(
       24,
-      6 + unlockedDepts * 2 + unlockedLanes * 2 + save.upgrades.storeMarketing * 2,
+      4 + unlockedDepts * 2 + unlockedLanes * 2 + save.upgrades.storeMarketing * 2,
     );
+    return getRushHourCapacityBonus(baseCap, rushActive);
   }
 
   public spawnInitialShoppers(save: SaveState, count = 4): void {
     for (let i = 0; i < count; i++) {
       this.spawnCustomer(save, false, -3.5 + i * 1.4, 10.6 + (i % 2) * 1.6);
     }
+  }
+
+  public spawnRushWave(save: SaveState, count = 3): number {
+    const maxCap = this.getMaxCapacity(save, true);
+    let spawned = 0;
+    const rushShouts = ['RUSH!', 'ZOOM!', 'MINE!'];
+    for (let i = 0; i < count; i++) {
+      if (this.customers.length >= maxCap) break;
+      const offsetX = -3.4 + i * 1.35 + (Math.random() - 0.5) * 0.4;
+      const offsetZ = 12.2 + (i % 2) * 1.5;
+      const c = this.spawnCustomer(save, false, offsetX, offsetZ);
+      if (c) {
+        c.rig.setMoodPose('rush_lean');
+        c.rig.playEmote('happy_hop', 0.36);
+        c.rig.setBubble(rushShouts[i % rushShouts.length], '#ffedd5', '#c2410c');
+        spawned++;
+      }
+    }
+    this.spawnTimer = Math.min(this.spawnTimer, 0.45);
+    return spawned;
   }
 
   /**
@@ -177,8 +227,11 @@ export class CustomerManager {
     customer.shoppingList = [];
     customer.basket.push('grocery');
     customer.addItemToCartVisual('grocery');
-    customer.basket.push('beverages');
-    customer.addItemToCartVisual('beverages');
+    const secondItem: DepartmentId = save.unlockedZones.includes('dept_beverages')
+      ? 'beverages'
+      : 'grocery';
+    customer.basket.push(secondItem);
+    customer.addItemToCartVisual(secondItem);
     customer.targetLaneIndex = 0;
     customer.queueSlot = 0;
     customer.state = 'QUEUEING_CHECKOUT';
@@ -197,7 +250,8 @@ export class CustomerManager {
     overrideZ?: number,
   ): MarketCustomer | null {
     const unlockedDepts = DEPARTMENT_DEFS.filter((d) => save.unlockedZones.includes(d.zoneId));
-    if (unlockedDepts.length === 0) return null;
+    const unlockedLanes = this.world.checkouts.filter((l) => l.unlocked).length;
+    if (unlockedDepts.length === 0 || unlockedLanes === 0) return null;
 
     const vipPerkBonus = getPerkDef(save.activeDailyPerk)?.vipChanceBonus ?? 0;
     const isVip = forceVip || Math.random() < 0.08 + save.upgrades.storeMarketing * 0.025 + vipPerkBonus;
@@ -253,6 +307,85 @@ export class CustomerManager {
     return best;
   }
 
+  private playEmoteAudio(cue: EmoteAudioCue): void {
+    if (cue === 'boing') this.sound.playEmoteBoing();
+    else if (cue === 'spin') this.sound.playEmoteSpin();
+    else if (cue === 'pop') this.sound.playEmotePop();
+    else if (cue === 'steam') this.sound.playEmoteSteam();
+  }
+
+  private applyShopperEmoteRoll(c: MarketCustomer, roll: ShopperEmoteRoll, lockBubbleSec = 1.05): void {
+    c.lastEmote = roll.emote;
+    c.rig.playEmote(roll.emote, roll.durationSec);
+    if (roll.bubbleText) {
+      c.rig.setBubble(roll.bubbleText, roll.bubbleBg, roll.bubbleColor);
+      c.emoteBubbleLockSec = lockBubbleSec;
+    }
+    if (roll.icon) {
+      const p = c.rig.group.position;
+      this.vfx.spawnComicIcon(p.x + 0.38, 3.22, p.z - 0.12, roll.icon);
+    }
+    this.playEmoteAudio(roll.audioCue);
+  }
+
+  /**
+   * Debug/demo trigger: forces a specific shopper reaction (rage stage, line hop, or victory spin) on an active shopper.
+   */
+  public triggerDemoShopperEmote(
+    kind: 'queue_hop' | 'mega_rage' | 'victory_spin',
+  ): { ok: boolean; emote: string; mood: string; stage: ImpatienceStage } {
+    const target =
+      this.customers.find((c) => c.state === 'PAYING' || c.state === 'QUEUEING_CHECKOUT') ??
+      this.customers[0];
+    if (!target) {
+      return { ok: false, emote: 'none', mood: 'normal', stage: 0 };
+    }
+
+    if (kind === 'mega_rage') {
+      target.patienceSec = Math.max(2, target.maxPatienceSec * 0.14);
+      target.impatienceStage = 3;
+      const visuals = getImpatienceVisuals(3, true, target.basket.length, target.isVip);
+      target.rig.setMoodPose(visuals.mood);
+      target.rig.setAngerBlush(visuals.blushLevel);
+      target.rig.setBubble(visuals.bubbleText, visuals.bubbleBg, visuals.bubbleColor);
+      const p = target.rig.group.position;
+      this.vfx.spawnComicIcon(p.x + 0.38, 3.25, p.z - 0.12, 'anger_vein');
+      this.vfx.spawnSteamPuff(p.x, 2.25, p.z, 0xfca5a5);
+      this.sound.playEmoteSteam();
+      return { ok: true, emote: target.rig.getActiveEmote(), mood: visuals.mood, stage: 3 };
+    }
+
+    if (kind === 'victory_spin') {
+      target.impatienceStage = 0;
+      target.rig.setMoodPose('normal');
+      target.rig.setAngerBlush(0);
+      const roll = pickCheckoutVictoryEmote(target.isVip, 'victory_dance', () => 0.1);
+      this.applyShopperEmoteRoll(target, roll, 1.5);
+      return { ok: true, emote: roll.emote, mood: 'normal', stage: 0 };
+    }
+
+    const roll = pickQueueIdleEmote(1, 'none', () => 0.1);
+    this.applyShopperEmoteRoll(target, roll, 1.2);
+    return { ok: true, emote: roll.emote, mood: target.rig.getMoodPose(), stage: target.impatienceStage };
+  }
+
+  public getEmoteSummary(): {
+    activeEmotes: string[];
+    rageCount: number;
+    maxImpatienceStage: ImpatienceStage;
+  } {
+    const activeEmotes: string[] = [];
+    let rageCount = 0;
+    let maxStage: ImpatienceStage = 0;
+    for (const c of this.customers) {
+      const e = c.rig.getActiveEmote();
+      if (e !== 'none') activeEmotes.push(e);
+      if (c.impatienceStage >= 2) rageCount++;
+      if (c.impatienceStage > maxStage) maxStage = c.impatienceStage;
+    }
+    return { activeEmotes, rageCount, maxImpatienceStage: maxStage };
+  }
+
   public update(
     dt: number,
     save: SaveState,
@@ -260,34 +393,43 @@ export class CustomerManager {
     fever2x: boolean,
     callbacks: CustomerCheckoutCallback,
   ): void {
-    const maxCap = this.getMaxCapacity(save);
+    const maxCap = this.getMaxCapacity(save, rushActive);
     this.spawnTimer -= dt;
     if (this.spawnTimer <= 0 && this.customers.length < maxCap) {
       this.spawnCustomer(save, false);
-      const baseInterval = rushActive ? 1.6 : 3.2;
-      const marketingSpeedup = 1 + save.upgrades.storeMarketing * 0.14;
-      this.spawnTimer = Math.max(1.1, baseInterval / marketingSpeedup);
+      this.spawnTimer = getCustomerSpawnInterval(save.upgrades.storeMarketing, rushActive);
     }
 
     this.recomputeQueues();
+    const moveDt = rushActive ? dt * 1.3 : dt;
 
     for (let i = this.customers.length - 1; i >= 0; i--) {
       const c = this.customers[i];
+      if (c.emoteBubbleLockSec > 0) {
+        c.emoteBubbleLockSec = Math.max(0, c.emoteBubbleLockSec - dt);
+      }
 
       if (c.state === 'GRABBING_CART') {
-        const { arrived } = c.stepMovement(dt);
+        c.rig.setMoodPose(rushActive ? 'rush_lean' : 'normal');
+        c.rig.setAngerBlush(0);
+        const { arrived } = c.stepMovement(moveDt);
         if (arrived) {
           c.attachCart();
+          c.rig.playEmote('catch_pop', 0.2);
           this.advanceToNextShelf(c);
         }
       } else if (c.state === 'BROWSING') {
-        const { arrived } = c.stepMovement(dt);
+        c.rig.setMoodPose(rushActive ? 'rush_lean' : 'normal');
+        c.rig.setAngerBlush(0);
+        const { arrived } = c.stepMovement(moveDt);
         if (arrived) {
+          c.rig.setMoodPose('normal');
           c.state = 'PICKING_PRODUCT';
-          c.stateTimer = 0.48;
+          c.stateTimer = rushActive ? 0.34 : 0.48;
         }
       } else if (c.state === 'PICKING_PRODUCT') {
         c.rig.updateAnimation(dt, 0, true);
+        c.syncCartAnimation();
         c.stateTimer -= dt;
         if (c.stateTimer <= 0) {
           const deptId = c.currentTargetDept;
@@ -296,7 +438,7 @@ export class CustomerManager {
             c.basket.push(deptId);
             c.addItemToCartVisual(deptId);
 
-            // Parabolic flying 3D item arc from shelf into shopper's cart!
+            // Parabolic flying 3D item arc + randomized excited shelf-grab emote!
             const def = getDepartmentDef(deptId);
             this.vfx.spawnFlyingItemArc(
               def.shelfX,
@@ -308,13 +450,21 @@ export class CustomerManager {
               def.accentColor,
               0.3,
             );
-            c.rig.setBubble(c.isVip ? 'VIP 3x!' : '+1', '#dcfce7', '#15803d');
+            const grabRoll = pickShelfGrabEmote(rushActive, c.isVip, c.lastEmote);
+            this.applyShopperEmoteRoll(c, grabRoll, 0.95);
 
             if (Math.random() < 0.045) {
               callbacks.onSpillChance(c.rig.group.position.x, c.rig.group.position.z);
             }
           } else {
-            c.rig.setBubble('EMPTY!', '#fee2e2', '#b91c1c');
+            c.rig.setMoodPose('rage_shake');
+            c.rig.setAngerBlush(0.7);
+            c.rig.playEmote('startle_jump', 0.38);
+            c.rig.setBubble('EMPTY?!', '#fee2e2', '#b91c1c');
+            const p = c.rig.group.position;
+            this.vfx.spawnComicIcon(p.x + 0.38, 3.22, p.z - 0.12, 'anger_vein');
+            this.vfx.spawnSteamPuff(p.x, 2.2, p.z, 0xfca5a5);
+            this.sound.playEmoteSteam();
             callbacks.onCustomerLeftUnhappy('Out of stock');
           }
           this.advanceToNextShelf(c);
@@ -326,30 +476,79 @@ export class CustomerManager {
           c.rig.group.position.x - slotPos.x,
           c.rig.group.position.z - slotPos.z,
         );
+
+        const prevStage = c.impatienceStage;
+        const stage = getImpatienceStage(c.patienceSec, c.maxPatienceSec);
+        c.impatienceStage = stage;
+        const visuals = getImpatienceVisuals(stage, c.queueSlot === 0, c.basket.length, c.isVip);
+
         if (distToSlot > 0.35) {
+          c.rig.setMoodPose(rushActive ? 'rush_lean' : 'normal');
+          c.rig.setAngerBlush(visuals.blushLevel * 0.5);
           c.setPathTo(slotPos.x, slotPos.z);
-          c.stepMovement(dt);
+          c.stepMovement(moveDt);
         } else {
+          c.rig.setMoodPose(visuals.mood);
+          c.rig.setAngerBlush(visuals.blushLevel);
           c.rig.faceDirection(1, 0, dt);
           c.rig.updateAnimation(dt, 0, true);
+          c.syncCartAnimation();
+
+          // Stage escalation pop-in gag when crossing into Heated (Stage 2) or Full Steam (Stage 3)!
+          if (stage > prevStage && stage >= 2) {
+            const p = c.rig.group.position;
+            if (visuals.icon) {
+              this.vfx.spawnComicIcon(p.x + 0.38, 3.22, p.z - 0.12, visuals.icon);
+            }
+            this.vfx.spawnSteamPuff(p.x, 2.2, p.z, 0xfca5a5);
+            c.rig.playEmote('startle_jump', 0.36);
+            this.sound.playEmoteSteam();
+          }
+
+          if (visuals.steamRatePerSec > 0 && Math.random() < dt * visuals.steamRatePerSec) {
+            const p = c.rig.group.position;
+            this.vfx.spawnSteamPuff(p.x, 2.2, p.z, stage === 3 ? 0xf87171 : 0xfca5a5);
+            if (stage === 3 && Math.random() < 0.4) {
+              this.vfx.spawnComicIcon(p.x + 0.38, 3.25, p.z - 0.12, 'anger_vein');
+            }
+          }
+
+          // Periodic randomized line-hopping, peeking over the queue, or heated stomping!
+          c.queueEmoteCooldown -= dt;
+          if (c.queueEmoteCooldown <= 0) {
+            c.queueEmoteCooldown = getNextQueueEmoteDelay(stage);
+            const queueRoll = pickQueueIdleEmote(stage, c.lastEmote);
+            this.applyShopperEmoteRoll(c, queueRoll, 1.0);
+          }
+
           if (c.queueSlot === 0) {
             c.state = 'PAYING';
-            c.rig.setBubble(c.isVip ? 'VIP PAY' : `PAY (${c.basket.length})`, '#fef3c7', '#92400e');
           } else {
             c.state = 'QUEUEING_CHECKOUT';
-            c.rig.setBubble(null);
+          }
+
+          if (c.emoteBubbleLockSec <= 0) {
+            c.rig.setBubble(visuals.bubbleText, visuals.bubbleBg, visuals.bubbleColor);
           }
         }
 
         c.patienceSec -= dt;
         if (c.patienceSec <= 0) {
-          c.rig.setBubble('TOO SLOW', '#fee2e2', '#b91c1c');
+          c.rig.setMoodPose('normal');
+          c.rig.setAngerBlush(0.45);
+          c.rig.playEmote('startle_jump', 0.38);
+          c.rig.setBubble('HMPH!', '#fee2e2', '#b91c1c');
+          const p = c.rig.group.position;
+          this.vfx.spawnComicIcon(p.x + 0.38, 3.22, p.z - 0.12, 'anger_vein');
+          this.sound.playEmoteSteam();
           callbacks.onCustomerLeftUnhappy('Long checkout line');
           c.state = 'LEAVING';
           c.setPathTo(this.world.exitPoint.x, this.world.exitPoint.z + 2.5);
         }
       } else if (c.state === 'LEAVING') {
-        const { arrived } = c.stepMovement(dt);
+        c.rig.setMoodPose('normal');
+        c.rig.setAngerBlush(0);
+        const { arrived } = c.stepMovement(moveDt);
         if (arrived) {
           this.scene.remove(c.rig.group);
           this.customers.splice(i, 1);
@@ -384,9 +583,13 @@ export class CustomerManager {
 
     const lightMat = lane.scannerLight.material as THREE.MeshStandardMaterial;
     lightMat.emissiveIntensity = 1.3;
+    if (lane.laserFlashTimer <= 0.04) {
+      this.world.triggerCheckoutScanFlash(laneIndex);
+    }
 
     if (front.scanProgress >= scanTime) {
       lightMat.emissiveIntensity = 0.6;
+      this.world.triggerCheckoutScanFlash(laneIndex);
       const remodelLevel = save.upgrades.storeRemodel ?? 0;
       const extraMult = getEffectivePriceMultiplier(save);
       let totalRevenue = 0;
@@ -421,7 +624,13 @@ export class CustomerManager {
 
       callbacks.onSaleCompleted(laneIndex, totalRevenue, [...front.basket], front.isVip, satDelta);
 
-      front.rig.setBubble(front.isVip ? 'LOVED IT!' : 'THANKS!', '#dcfce7', '#15803d');
+      // Clear any impatience blush & launch randomized post-checkout victory spin, flip, or dance!
+      front.impatienceStage = 0;
+      front.rig.setMoodPose('normal');
+      front.rig.setAngerBlush(0);
+      const victoryRoll = pickCheckoutVictoryEmote(front.isVip, front.lastEmote);
+      this.applyShopperEmoteRoll(front, victoryRoll, 1.5);
+
       front.state = 'LEAVING';
       front.setPathTo(this.world.exitPoint.x + (Math.random() - 0.5) * 2.2, this.world.exitPoint.z + 2.4);
       return true;

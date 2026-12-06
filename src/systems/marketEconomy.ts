@@ -12,6 +12,7 @@ import {
   PrizeWheelSlice,
   SaveState,
   ShelfStockStatus,
+  StoreStageInfo,
   UnlockPadDef,
   UpgradeKey,
   WingId,
@@ -27,8 +28,8 @@ import {
   getWorldMultiplier,
 } from './commercialContent';
 
-export const SAVE_VERSION = 5;
-export const SAVE_STORAGE_KEY = 'my_super_mart_save_v5';
+export const SAVE_VERSION = 7;
+export const SAVE_STORAGE_KEY = 'my_super_mart_save_v7';
 export const DAY_LENGTH_SECONDS = 90;
 
 export interface PassiveGeneratorDef {
@@ -51,12 +52,12 @@ export const PASSIVE_GENERATOR_DEFS: PassiveGeneratorDef[] = [
     id: 'claw_corner',
     label: 'Claw Machine Corner',
     shortLabel: 'CLAW',
-    x: -9.5,
-    z: 7.2,
-    cashX: -7.5,
-    cashZ: 7.2,
-    basePayout: 22,
-    intervalSec: 5.5,
+    x: -10.1,
+    z: 6.2,
+    cashX: -8.3,
+    cashZ: 6.2,
+    basePayout: 12,
+    intervalSec: 7.5,
     accentColor: 0xec4899,
     accentHex: '#ec4899',
   },
@@ -68,8 +69,8 @@ export const PASSIVE_GENERATOR_DEFS: PassiveGeneratorDef[] = [
     z: 6.4,
     cashX: -30.8,
     cashZ: 6.4,
-    basePayout: 36,
-    intervalSec: 5.2,
+    basePayout: 26,
+    intervalSec: 7.0,
     accentColor: 0x7c3aed,
     accentHex: '#7c3aed',
     prerequisite: 'expand_foodcourt',
@@ -82,8 +83,8 @@ export const PASSIVE_GENERATOR_DEFS: PassiveGeneratorDef[] = [
     z: 0.4,
     cashX: -24.2,
     cashZ: 2.3,
-    basePayout: 52,
-    intervalSec: 5.2,
+    basePayout: 38,
+    intervalSec: 6.8,
     accentColor: 0x06b6d4,
     accentHex: '#06b6d4',
     prerequisite: 'arcade_zone',
@@ -96,8 +97,8 @@ export const PASSIVE_GENERATOR_DEFS: PassiveGeneratorDef[] = [
     z: 11.4,
     cashX: 20.8,
     cashZ: 11.4,
-    basePayout: 44,
-    intervalSec: 5.5,
+    basePayout: 32,
+    intervalSec: 7.0,
     accentColor: 0x10b981,
     accentHex: '#10b981',
     prerequisite: 'drivethru_lane2',
@@ -110,8 +111,8 @@ export const PASSIVE_GENERATOR_DEFS: PassiveGeneratorDef[] = [
     z: 17.4,
     cashX: -24.0,
     cashZ: 17.4,
-    basePayout: 48,
-    intervalSec: 5.2,
+    basePayout: 36,
+    intervalSec: 6.8,
     accentColor: 0xf43f5e,
     accentHex: '#f43f5e',
     prerequisite: 'expand_garden',
@@ -124,8 +125,8 @@ export const PASSIVE_GENERATOR_DEFS: PassiveGeneratorDef[] = [
     z: 16.8,
     cashX: -31.2,
     cashZ: 16.8,
-    basePayout: 60,
-    intervalSec: 5.2,
+    basePayout: 46,
+    intervalSec: 6.5,
     accentColor: 0xf59e0b,
     accentHex: '#f59e0b',
     prerequisite: 'pet_spa',
@@ -138,8 +139,8 @@ export const PASSIVE_GENERATOR_DEFS: PassiveGeneratorDef[] = [
     z: -12.4,
     cashX: 20.6,
     cashZ: -12.4,
-    basePayout: 82,
-    intervalSec: 5.0,
+    basePayout: 64,
+    intervalSec: 6.2,
     accentColor: 0xeab308,
     accentHex: '#eab308',
     prerequisite: 'expand_galleria',
@@ -152,8 +153,8 @@ export const PASSIVE_GENERATOR_DEFS: PassiveGeneratorDef[] = [
     z: -13.0,
     cashX: -29.2,
     cashZ: -13.0,
-    basePayout: 46,
-    intervalSec: 5.2,
+    basePayout: 30,
+    intervalSec: 7.0,
     accentColor: 0x0284c7,
     accentHex: '#0284c7',
     prerequisite: 'expand_coldstorage',
@@ -166,8 +167,8 @@ export const PASSIVE_GENERATOR_DEFS: PassiveGeneratorDef[] = [
     z: -12.6,
     cashX: 30.8,
     cashZ: -12.6,
-    basePayout: 92,
-    intervalSec: 5.0,
+    basePayout: 72,
+    intervalSec: 6.2,
     accentColor: 0x06b6d4,
     accentHex: '#06b6d4',
     prerequisite: 'expand_electronics',
@@ -180,8 +181,8 @@ export const PASSIVE_GENERATOR_DEFS: PassiveGeneratorDef[] = [
     z: -7.2,
     cashX: 31.4,
     cashZ: -7.2,
-    basePayout: 112,
-    intervalSec: 5.0,
+    basePayout: 88,
+    intervalSec: 6.0,
     accentColor: 0x8b5cf6,
     accentHex: '#8b5cf6',
     prerequisite: 'tech_showcase',
@@ -207,8 +208,9 @@ export const EXPANSION_PLOT_DEFS: ExpansionPlotDef[] = [
     floorStyleName: 'Warm Terracotta Checker Tile',
     floorSwatchHex: '#fed7aa',
     accentHex: '#f59e0b',
-    cost: 45,
+    cost: 480,
     perkSummary: 'Unlocks Bakery Oven, Juice Press & Donut Fryer floor space',
+    prerequisite: 'dept_dairy',
     x: -10.4,
     z: 2.0,
   },
@@ -220,8 +222,9 @@ export const EXPANSION_PLOT_DEFS: ExpansionPlotDef[] = [
     floorStyleName: 'Chilled Frost Diamond-Plate',
     floorSwatchHex: '#bae6fd',
     accentHex: '#0284c7',
-    cost: 65,
+    cost: 780,
     perkSummary: 'Walk-in freezer floor · +15% Dairy, Frozen & Gelato profit + Blast Chiller',
+    prerequisite: 'expand_bakery',
     x: -25.2,
     z: -11.4,
   },
@@ -233,8 +236,9 @@ export const EXPANSION_PLOT_DEFS: ExpansionPlotDef[] = [
     floorStyleName: 'Sunlit Cobblestone Terrace',
     floorSwatchHex: '#fde68a',
     accentHex: '#d97706',
-    cost: 85,
+    cost: 1050,
     perkSummary: 'Transforms south patio with Espresso Bar, umbrella seating & stalls',
+    prerequisite: 'expand_bakery',
     x: -5.6,
     z: 11.4,
   },
@@ -246,9 +250,9 @@ export const EXPANSION_PLOT_DEFS: ExpansionPlotDef[] = [
     floorStyleName: 'Bistro Cream & Crimson Floor',
     floorSwatchHex: '#fecaca',
     accentHex: '#dc2626',
-    cost: 115,
+    cost: 1450,
     perkSummary: 'Adds Pizza Oven, Sushi Counter, Burger Grill, Arcade & VR Arena',
-    prerequisite: 'expand_bakery',
+    prerequisite: 'expand_coldstorage',
     x: -21.2,
     z: 2.0,
   },
@@ -260,7 +264,7 @@ export const EXPANSION_PLOT_DEFS: ExpansionPlotDef[] = [
     floorStyleName: 'Botanical Green Flagstone',
     floorSwatchHex: '#bbf7d0',
     accentHex: '#10b981',
-    cost: 145,
+    cost: 1750,
     perkSummary: 'Adds Gelato Cart, Luxury Pet Spa & VIP Valet Parking lot',
     prerequisite: 'expand_cafe',
     x: -21.2,
@@ -274,8 +278,9 @@ export const EXPANSION_PLOT_DEFS: ExpansionPlotDef[] = [
     floorStyleName: 'Polished Gold-Trim Marble',
     floorSwatchHex: '#fef08a',
     accentHex: '#eab308',
-    cost: 180,
+    cost: 2450,
     perkSummary: 'Adds Jewelry, Sneakers & Perfume Boutiques + VIP Luxury Cinema',
+    prerequisite: 'expand_foodcourt',
     x: 10.4,
     z: -7.0,
   },
@@ -287,7 +292,7 @@ export const EXPANSION_PLOT_DEFS: ExpansionPlotDef[] = [
     floorStyleName: 'Obsidian Neon Cyber-Grid',
     floorSwatchHex: '#1e293b',
     accentHex: '#06b6d4',
-    cost: 210,
+    cost: 3400,
     perkSummary: 'Sleek neon-slate tech floor · +20% Tech profit + Cyber Showcase & Drone Pad',
     prerequisite: 'expand_galleria',
     x: 26.2,
@@ -339,10 +344,10 @@ export const DEPARTMENT_DEFS: DepartmentDef[] = [
     shortLabel: 'PRODUCE',
     productName: 'Fresh Apples',
     aisleLabel: 'Hall · Aisle 1',
-    wholesaleUnitCost: 4,
-    baseRetailPrice: 14,
+    wholesaleUnitCost: 2,
+    baseRetailPrice: 7,
     crateBatchSize: 10,
-    baseShelfCapacity: 10,
+    baseShelfCapacity: 8,
     accentColor: 0x16a34a,
     accentHex: '#16a34a',
     shelfX: -6.8,
@@ -362,10 +367,10 @@ export const DEPARTMENT_DEFS: DepartmentDef[] = [
     shortLabel: 'DRINKS',
     productName: 'Sparkling Soda',
     aisleLabel: 'Hall · Aisle 2',
-    wholesaleUnitCost: 6,
-    baseRetailPrice: 20,
+    wholesaleUnitCost: 3,
+    baseRetailPrice: 11,
     crateBatchSize: 10,
-    baseShelfCapacity: 10,
+    baseShelfCapacity: 8,
     accentColor: 0xea580c,
     accentHex: '#ea580c',
     shelfX: -6.8,
@@ -385,10 +390,10 @@ export const DEPARTMENT_DEFS: DepartmentDef[] = [
     shortLabel: 'DAIRY',
     productName: 'Organic Milk',
     aisleLabel: 'Hall · Chilled',
-    wholesaleUnitCost: 8,
-    baseRetailPrice: 26,
+    wholesaleUnitCost: 6,
+    baseRetailPrice: 19,
     crateBatchSize: 10,
-    baseShelfCapacity: 10,
+    baseShelfCapacity: 8,
     accentColor: 0x0284c7,
     accentHex: '#0284c7',
     shelfX: -6.8,
@@ -408,10 +413,10 @@ export const DEPARTMENT_DEFS: DepartmentDef[] = [
     shortLabel: 'SNACKS',
     productName: 'Gold Chips',
     aisleLabel: 'Hall · Center',
-    wholesaleUnitCost: 9,
-    baseRetailPrice: 30,
+    wholesaleUnitCost: 5,
+    baseRetailPrice: 15,
     crateBatchSize: 10,
-    baseShelfCapacity: 10,
+    baseShelfCapacity: 8,
     accentColor: 0xd97706,
     accentHex: '#d97706',
     shelfX: 0.0,
@@ -431,10 +436,10 @@ export const DEPARTMENT_DEFS: DepartmentDef[] = [
     shortLabel: 'FROZEN',
     productName: 'Frozen Treats',
     aisleLabel: 'Hall · Freezer',
-    wholesaleUnitCost: 12,
-    baseRetailPrice: 38,
+    wholesaleUnitCost: 8,
+    baseRetailPrice: 24,
     crateBatchSize: 8,
-    baseShelfCapacity: 10,
+    baseShelfCapacity: 8,
     accentColor: 0x06b6d4,
     accentHex: '#06b6d4',
     shelfX: 0.0,
@@ -454,8 +459,8 @@ export const DEPARTMENT_DEFS: DepartmentDef[] = [
     shortLabel: 'HOME',
     productName: 'Fresh Detergent',
     aisleLabel: 'Hall · East',
-    wholesaleUnitCost: 15,
-    baseRetailPrice: 46,
+    wholesaleUnitCost: 10,
+    baseRetailPrice: 30,
     crateBatchSize: 8,
     baseShelfCapacity: 8,
     accentColor: 0x0f766e,
@@ -477,8 +482,8 @@ export const DEPARTMENT_DEFS: DepartmentDef[] = [
     shortLabel: 'TECH',
     productName: 'Smart Headphones',
     aisleLabel: 'Hall · VIP Tech',
-    wholesaleUnitCost: 24,
-    baseRetailPrice: 82,
+    wholesaleUnitCost: 18,
+    baseRetailPrice: 54,
     crateBatchSize: 6,
     baseShelfCapacity: 8,
     accentColor: 0x7c3aed,
@@ -503,10 +508,10 @@ export const DEPARTMENT_DEFS: DepartmentDef[] = [
     aisleLabel: 'Bakery · Oven',
     isArtisan: true,
     inputDept: 'grocery',
-    wholesaleUnitCost: 6,
-    baseRetailPrice: 36,
+    wholesaleUnitCost: 5,
+    baseRetailPrice: 24,
     crateBatchSize: 8,
-    baseShelfCapacity: 10,
+    baseShelfCapacity: 8,
     accentColor: 0xf97316,
     accentHex: '#f97316',
     shelfX: -14.2,
@@ -530,10 +535,10 @@ export const DEPARTMENT_DEFS: DepartmentDef[] = [
     aisleLabel: 'Bakery · Press',
     isArtisan: true,
     inputDept: 'grocery',
-    wholesaleUnitCost: 7,
-    baseRetailPrice: 44,
+    wholesaleUnitCost: 6,
+    baseRetailPrice: 28,
     crateBatchSize: 8,
-    baseShelfCapacity: 10,
+    baseShelfCapacity: 8,
     accentColor: 0xec4899,
     accentHex: '#ec4899',
     shelfX: -14.2,
@@ -557,10 +562,10 @@ export const DEPARTMENT_DEFS: DepartmentDef[] = [
     aisleLabel: 'Bakery · Glazer',
     isArtisan: true,
     inputDept: 'grocery',
-    wholesaleUnitCost: 7,
-    baseRetailPrice: 42,
+    wholesaleUnitCost: 6,
+    baseRetailPrice: 30,
     crateBatchSize: 8,
-    baseShelfCapacity: 10,
+    baseShelfCapacity: 8,
     accentColor: 0xf472b6,
     accentHex: '#f472b6',
     shelfX: -14.2,
@@ -585,10 +590,10 @@ export const DEPARTMENT_DEFS: DepartmentDef[] = [
     aisleLabel: 'South Patio · Cafe',
     isArtisan: true,
     inputDept: 'beverages',
-    wholesaleUnitCost: 8,
-    baseRetailPrice: 48,
+    wholesaleUnitCost: 7,
+    baseRetailPrice: 34,
     crateBatchSize: 8,
-    baseShelfCapacity: 10,
+    baseShelfCapacity: 8,
     accentColor: 0x92400e,
     accentHex: '#92400e',
     shelfX: -10.8,
@@ -614,9 +619,9 @@ export const DEPARTMENT_DEFS: DepartmentDef[] = [
     isArtisan: true,
     inputDept: 'grocery',
     wholesaleUnitCost: 8,
-    baseRetailPrice: 56,
+    baseRetailPrice: 40,
     crateBatchSize: 8,
-    baseShelfCapacity: 10,
+    baseShelfCapacity: 8,
     accentColor: 0xdc2626,
     accentHex: '#dc2626',
     shelfX: -29.2,
@@ -641,9 +646,9 @@ export const DEPARTMENT_DEFS: DepartmentDef[] = [
     isArtisan: true,
     inputDept: 'grocery',
     wholesaleUnitCost: 10,
-    baseRetailPrice: 68,
+    baseRetailPrice: 48,
     crateBatchSize: 8,
-    baseShelfCapacity: 10,
+    baseShelfCapacity: 8,
     accentColor: 0xe11d48,
     accentHex: '#e11d48',
     shelfX: -29.2,
@@ -668,9 +673,9 @@ export const DEPARTMENT_DEFS: DepartmentDef[] = [
     isArtisan: true,
     inputDept: 'grocery',
     wholesaleUnitCost: 9,
-    baseRetailPrice: 62,
+    baseRetailPrice: 44,
     crateBatchSize: 8,
-    baseShelfCapacity: 10,
+    baseShelfCapacity: 8,
     accentColor: 0xb45309,
     accentHex: '#b45309',
     shelfX: -29.2,
@@ -692,10 +697,10 @@ export const DEPARTMENT_DEFS: DepartmentDef[] = [
     shortLabel: 'FLOWERS',
     productName: 'Luxury Bouquets',
     aisleLabel: 'Food Court · South',
-    wholesaleUnitCost: 11,
-    baseRetailPrice: 42,
+    wholesaleUnitCost: 9,
+    baseRetailPrice: 32,
     crateBatchSize: 8,
-    baseShelfCapacity: 10,
+    baseShelfCapacity: 8,
     accentColor: 0xf43f5e,
     accentHex: '#f43f5e',
     shelfX: -24.2,
@@ -715,10 +720,10 @@ export const DEPARTMENT_DEFS: DepartmentDef[] = [
     shortLabel: 'TOYS',
     productName: 'Plush Bears',
     aisleLabel: 'Food Court · North',
-    wholesaleUnitCost: 16,
-    baseRetailPrice: 64,
+    wholesaleUnitCost: 13,
+    baseRetailPrice: 46,
     crateBatchSize: 8,
-    baseShelfCapacity: 10,
+    baseShelfCapacity: 8,
     accentColor: 0x8b5cf6,
     accentHex: '#8b5cf6',
     shelfX: -24.2,
@@ -742,9 +747,9 @@ export const DEPARTMENT_DEFS: DepartmentDef[] = [
     isArtisan: true,
     inputDept: 'beverages',
     wholesaleUnitCost: 8,
-    baseRetailPrice: 54,
+    baseRetailPrice: 42,
     crateBatchSize: 8,
-    baseShelfCapacity: 10,
+    baseShelfCapacity: 8,
     accentColor: 0x06b6d4,
     accentHex: '#06b6d4',
     shelfX: -26.8,
@@ -767,8 +772,8 @@ export const DEPARTMENT_DEFS: DepartmentDef[] = [
     shortLabel: 'JEWELRY',
     productName: 'Gold Diamond Ring',
     aisleLabel: 'NE Galleria · Gold',
-    wholesaleUnitCost: 34,
-    baseRetailPrice: 124,
+    wholesaleUnitCost: 28,
+    baseRetailPrice: 92,
     crateBatchSize: 6,
     baseShelfCapacity: 8,
     accentColor: 0xeab308,
@@ -790,8 +795,8 @@ export const DEPARTMENT_DEFS: DepartmentDef[] = [
     shortLabel: 'SNEAKERS',
     productName: 'Limited Sneakers',
     aisleLabel: 'NE Galleria · Vault',
-    wholesaleUnitCost: 26,
-    baseRetailPrice: 96,
+    wholesaleUnitCost: 22,
+    baseRetailPrice: 68,
     crateBatchSize: 6,
     baseShelfCapacity: 8,
     accentColor: 0xef4444,
@@ -813,8 +818,8 @@ export const DEPARTMENT_DEFS: DepartmentDef[] = [
     shortLabel: 'PERFUME',
     productName: 'Royal Eau de Parfum',
     aisleLabel: 'NE Galleria · Salon',
-    wholesaleUnitCost: 30,
-    baseRetailPrice: 108,
+    wholesaleUnitCost: 25,
+    baseRetailPrice: 78,
     crateBatchSize: 6,
     baseShelfCapacity: 8,
     accentColor: 0xc084fc,
@@ -832,573 +837,644 @@ export const DEPARTMENT_DEFS: DepartmentDef[] = [
 ];
 
 export const UNLOCK_PADS: UnlockPadDef[] = [
-  // ---- TIER 1: IMMEDIATE FIRST-MINUTE EXPANSION HOOKS ($45 - $95) ----
+  // ---- STAGE 1: TRUE ZERO-TO-HERO OPENING SEQUENCE ($15 -> $20 -> $30 -> $85 -> $145) ----
   {
-    id: 'expand_bakery',
-    label: 'EXPAND: BAKERY WING',
-    sublabel: 'Open West Wing! Unlocks Bakery, Juice & Donuts',
-    cost: 45,
-    x: -10.4,
-    z: 2.0,
-    accentColor: 0xf59e0b,
-    accentHex: '#f59e0b',
-    xpReward: 70,
+    id: 'dept_grocery',
+    label: 'BUILD: PRODUCE STAND',
+    sublabel: 'Step 1! Open Fresh Apples Display ($7/ea)',
+    cost: 15,
+    x: -6.8,
+    z: 2.2,
+    accentColor: 0x16a34a,
+    accentHex: '#16a34a',
+    xpReward: 25,
   },
   {
-    id: 'expand_coldstorage',
-    label: 'EXPAND: COLD STORAGE',
-    sublabel: 'NW Chilled Floor! +15% Cold Profit & Walk-In Chiller',
-    cost: 65,
-    x: -25.2,
-    z: -11.4,
-    accentColor: 0x0284c7,
-    accentHex: '#0284c7',
-    xpReward: 85,
+    id: 'checkout_1',
+    label: 'BUILD: CHECKOUT #1',
+    sublabel: 'Step 2! Open Sliding Doors & Invite Shoppers!',
+    cost: 20,
+    x: 8.2,
+    z: 4.4,
+    accentColor: 0x10b981,
+    accentHex: '#10b981',
+    xpReward: 30,
+    prerequisite: 'dept_grocery',
   },
   {
-    id: 'cold_vault',
-    label: 'BLAST CHILLER',
-    sublabel: 'Passive Cash Tower (+$46/5s) + +10% Cold Chain Bonus',
-    cost: 135,
-    x: -32.2,
-    z: -13.0,
+    id: 'dept_beverages',
+    label: 'BUILD: SODA AISLE',
+    sublabel: 'Sparkling Soda Rack ($11/ea) + Grand Opening!',
+    cost: 30,
+    x: -6.8,
+    z: -2.6,
     accentColor: 0x0ea5e9,
     accentHex: '#0ea5e9',
-    xpReward: 95,
-    prerequisite: 'expand_coldstorage',
+    xpReward: 35,
+    prerequisite: 'checkout_1',
   },
+  // ---- STAGE 2: MINI MART CORE & FIRST AUTOMATION ($85 - $420) ----
   {
-    id: 'station_bakery',
-    label: 'BAKERY OVEN',
-    sublabel: 'Live Croissant Craft ($36)',
-    cost: 55,
-    x: -14.2,
-    z: 2.0,
-    accentColor: 0xf97316,
-    accentHex: '#f97316',
-    xpReward: 45,
-    prerequisite: 'expand_bakery',
-  },
-  {
-    id: 'claw_corner',
-    label: 'CLAW MACHINES',
-    sublabel: 'Passive Cash Tower ($22/5s)',
-    cost: 75,
-    x: -9.5,
-    z: 7.2,
-    accentColor: 0xec4899,
-    accentHex: '#ec4899',
-    xpReward: 50,
-  },
-  {
-    id: 'expand_cafe',
-    label: 'EXPAND: CAFE PATIO',
-    sublabel: 'Open South Outdoor Espresso & Fountain Plaza',
+    id: 'dept_snacks',
+    label: 'BUILD: SNACK BAR',
+    sublabel: 'Crunchy Chips Gondola ($15/ea)',
     cost: 85,
-    x: -5.6,
-    z: 11.4,
-    accentColor: 0xd97706,
-    accentHex: '#d97706',
-    xpReward: 75,
+    x: 0.0,
+    z: 1.4,
+    accentColor: 0xea580c,
+    accentHex: '#ea580c',
+    xpReward: 45,
+    prerequisite: 'dept_beverages',
   },
   {
     id: 'staff_cashier',
     label: 'HIRE CASHIER #1',
     sublabel: 'Auto Checkout Scanning',
-    cost: 90,
+    cost: 145,
     x: 9.8,
     z: 6.8,
     accentColor: 0x0f766e,
     accentHex: '#0f766e',
-    xpReward: 45,
+    xpReward: 55,
+    prerequisite: 'dept_beverages',
   },
-  {
-    id: 'vehicle_scooter',
-    label: 'TURBO SCOOTER',
-    sublabel: 'Rideable +50% Speed & +4 Carry!',
-    cost: 95,
-    x: -3.2,
-    z: 6.8,
-    accentColor: 0xf59e0b,
-    accentHex: '#f59e0b',
-    xpReward: 60,
-  },
-  // ---- TIER 2: GROWING MALL & FOOD COURT DEED ($105 - $165) ----
   {
     id: 'dept_dairy',
     label: 'DAIRY COOLERS',
-    sublabel: 'Illuminated Milk Wall ($26)',
-    cost: 105,
+    sublabel: 'Illuminated Milk Wall ($19/ea)',
+    cost: 210,
     x: -4.6,
     z: -7.0,
     accentColor: 0x0284c7,
     accentHex: '#0284c7',
-    xpReward: 50,
-  },
-  {
-    id: 'expand_foodcourt',
-    label: 'EXPAND: FOOD COURT',
-    sublabel: 'Massive West Wing! Pizza, Sushi, Burgers & Arcade',
-    cost: 115,
-    x: -21.2,
-    z: 2.0,
-    accentColor: 0xdc2626,
-    accentHex: '#dc2626',
-    xpReward: 95,
-    prerequisite: 'expand_bakery',
-  },
-  {
-    id: 'station_juice',
-    label: 'JUICE PRESS',
-    sublabel: 'Live Berry Smoothies ($44)',
-    cost: 120,
-    x: -14.2,
-    z: -3.0,
-    accentColor: 0xec4899,
-    accentHex: '#ec4899',
-    xpReward: 55,
-    prerequisite: 'station_bakery',
+    xpReward: 60,
+    prerequisite: 'dept_snacks',
   },
   {
     id: 'staff_stocker',
     label: 'HIRE STOCKER #1',
     sublabel: 'Auto Warehouse Refill',
-    cost: 125,
+    cost: 260,
     x: -2.2,
     z: -8.2,
     accentColor: 0x2563eb,
     accentHex: '#2563eb',
-    xpReward: 55,
-  },
-  {
-    id: 'station_donuts',
-    label: 'GLAZED DONUT BAR',
-    sublabel: 'Live Frosted Donuts ($42)',
-    cost: 135,
-    x: -14.2,
-    z: -7.4,
-    accentColor: 0xf472b6,
-    accentHex: '#f472b6',
-    xpReward: 60,
-    prerequisite: 'station_juice',
-  },
-  {
-    id: 'station_cafe',
-    label: 'PLAZA ESPRESSO',
-    sublabel: 'Outdoor Espresso Patio ($48)',
-    cost: 140,
-    x: -10.8,
-    z: 13.8,
-    accentColor: 0x92400e,
-    accentHex: '#92400e',
     xpReward: 65,
-    prerequisite: 'expand_cafe',
+    prerequisite: 'dept_snacks',
   },
   {
-    id: 'expand_garden',
-    label: 'EXPAND: GARDEN PLAZA',
-    sublabel: 'Open SW Wing! Gelato Cart, Pet Spa & VIP Valet',
-    cost: 145,
-    x: -21.2,
-    z: 13.8,
-    accentColor: 0x10b981,
-    accentHex: '#10b981',
-    xpReward: 100,
-    prerequisite: 'expand_cafe',
-  },
-  {
-    id: 'dept_flowers',
-    label: 'FLOWER BOUTIQUE',
-    sublabel: 'Food Court Luxury Bouquets ($42)',
-    cost: 150,
-    x: -24.2,
+    id: 'claw_corner',
+    label: 'CLAW MACHINES',
+    sublabel: 'Passive Cash Tower ($12/7.5s)',
+    cost: 290,
+    x: -10.1,
     z: 6.2,
-    accentColor: 0xf43f5e,
-    accentHex: '#f43f5e',
+    accentColor: 0xec4899,
+    accentHex: '#ec4899',
     xpReward: 65,
-    prerequisite: 'expand_foodcourt',
-  },
-  {
-    id: 'station_pizza',
-    label: 'PIZZA OVEN',
-    sublabel: 'Food Court Brick Oven ($56)',
-    cost: 155,
-    x: -29.2,
-    z: 2.0,
-    accentColor: 0xdc2626,
-    accentHex: '#dc2626',
-    xpReward: 75,
-    prerequisite: 'expand_foodcourt',
-  },
-  {
-    id: 'staff_baker',
-    label: 'HIRE ARTISAN CHEF',
-    sublabel: 'Auto Crafts Bakery, Juice, Pizza & Gelato',
-    cost: 160,
-    x: -11.4,
-    z: -8.2,
-    accentColor: 0xf97316,
-    accentHex: '#f97316',
-    xpReward: 60,
-    prerequisite: 'station_bakery',
+    prerequisite: 'dept_dairy',
   },
   {
     id: 'checkout_2',
     label: 'CHECKOUT #2',
     sublabel: '2nd Express Conveyor',
-    cost: 165,
+    cost: 320,
     x: 5.0,
     z: 4.4,
     accentColor: 0x16a34a,
     accentHex: '#16a34a',
-    xpReward: 60,
+    xpReward: 70,
     prerequisite: 'staff_cashier',
   },
-  // ---- TIER 3: MEGA PLAZA & LUXURY GALLERIA DEED ($170 - $260) ----
   {
-    id: 'station_gelato',
-    label: 'GELATO CART',
-    sublabel: 'SW Garden Swirl Cones ($54)',
-    cost: 170,
-    x: -26.8,
-    z: 13.4,
+    id: 'drive_thru',
+    label: 'BUILD: DRIVE-THRU',
+    sublabel: 'Open East Car Pickup Window & Express Lane!',
+    cost: 380,
+    x: 10.6,
+    z: 1.6,
+    accentColor: 0x15803d,
+    accentHex: '#15803d',
+    xpReward: 80,
+    prerequisite: 'dept_dairy',
+  },
+  {
+    id: 'vehicle_scooter',
+    label: 'TURBO SCOOTER',
+    sublabel: 'Rideable +50% Speed & +4 Carry!',
+    cost: 420,
+    x: -3.2,
+    z: 6.8,
+    accentColor: 0xf59e0b,
+    accentHex: '#f59e0b',
+    xpReward: 85,
+    prerequisite: 'drive_thru',
+  },
+  // ---- STAGE 3: FIRST PHYSICAL PLOT EXPANSIONS ($480 - $1,150) ----
+  {
+    id: 'expand_bakery',
+    label: 'EXPAND: BAKERY WING',
+    sublabel: 'Open West Wing! Unlocks Bakery, Juice & Donuts',
+    cost: 480,
+    x: -10.4,
+    z: 2.0,
+    accentColor: 0xf59e0b,
+    accentHex: '#f59e0b',
+    xpReward: 100,
+    prerequisite: 'dept_dairy',
+  },
+  {
+    id: 'station_bakery',
+    label: 'BAKERY OVEN',
+    sublabel: 'Live Croissant Craft ($24)',
+    cost: 280,
+    x: -14.2,
+    z: 2.0,
+    accentColor: 0xf97316,
+    accentHex: '#f97316',
+    xpReward: 70,
+    prerequisite: 'expand_bakery',
+  },
+  {
+    id: 'station_juice',
+    label: 'JUICE PRESS',
+    sublabel: 'Live Berry Smoothies ($28)',
+    cost: 390,
+    x: -14.2,
+    z: -3.0,
+    accentColor: 0xec4899,
+    accentHex: '#ec4899',
+    xpReward: 80,
+    prerequisite: 'station_bakery',
+  },
+  {
+    id: 'dept_frozen',
+    label: 'FROZEN ISLAND',
+    sublabel: 'Gelato & Gourmet Freezers ($24)',
+    cost: 460,
+    x: 2.2,
+    z: -4.2,
     accentColor: 0x06b6d4,
     accentHex: '#06b6d4',
-    xpReward: 70,
-    prerequisite: 'expand_garden',
+    xpReward: 80,
+    prerequisite: 'dept_dairy',
+  },
+  {
+    id: 'station_donuts',
+    label: 'GLAZED DONUT BAR',
+    sublabel: 'Live Frosted Donuts ($30)',
+    cost: 490,
+    x: -14.2,
+    z: -7.4,
+    accentColor: 0xf472b6,
+    accentHex: '#f472b6',
+    xpReward: 85,
+    prerequisite: 'station_juice',
   },
   {
     id: 'staff_security',
     label: 'HIRE SECURITY',
     sublabel: 'Auto Shoplifter Tackle & Spill Clean',
-    cost: 175,
+    cost: 520,
     x: 4.2,
     z: 7.4,
     accentColor: 0xef4444,
     accentHex: '#ef4444',
-    xpReward: 65,
-  },
-  {
-    id: 'plaza_fountain_vip',
-    label: 'GOLD FOUNTAIN UPGRADE',
-    sublabel: '+20% Storewide Prices & VIP Aura!',
-    cost: 175,
-    x: 5.5,
-    z: 12.2,
-    accentColor: 0xeab308,
-    accentHex: '#eab308',
     xpReward: 85,
-    prerequisite: 'expand_cafe',
+    prerequisite: 'drive_thru',
   },
   {
-    id: 'expand_galleria',
-    label: 'EXPAND: VIP GALLERIA',
-    sublabel: 'NE Marble Wing! Jewelry, Sneakers, Perfume & Cinema',
-    cost: 180,
-    x: 10.4,
-    z: -7.0,
-    accentColor: 0xeab308,
-    accentHex: '#eab308',
-    xpReward: 120,
+    id: 'staff_baker',
+    label: 'HIRE ARTISAN CHEF',
+    sublabel: 'Auto Crafts Bakery, Juice, Pizza & Gelato',
+    cost: 540,
+    x: -11.4,
+    z: -8.2,
+    accentColor: 0xf97316,
+    accentHex: '#f97316',
+    xpReward: 90,
+    prerequisite: 'station_bakery',
   },
   {
     id: 'staff_drivethru',
     label: 'DRIVE-THRU PRO',
     sublabel: 'Auto Car Window Service',
-    cost: 185,
+    cost: 580,
     x: 10.6,
     z: 0.2,
     accentColor: 0x10b981,
     accentHex: '#10b981',
-    xpReward: 65,
-  },
-  {
-    id: 'dept_frozen',
-    label: 'FROZEN ISLAND',
-    sublabel: 'Gelato & Gourmet Freezers ($38)',
-    cost: 190,
-    x: 2.2,
-    z: -4.2,
-    accentColor: 0x06b6d4,
-    accentHex: '#06b6d4',
-    xpReward: 70,
-    prerequisite: 'dept_dairy',
-  },
-  {
-    id: 'drivethru_lane2',
-    label: 'DRIVE-THRU TURBO LANE',
-    sublabel: '1.8x Faster Cars & 1.75x Drive-Thru Cash!',
-    cost: 195,
-    x: 10.6,
-    z: 4.8,
-    accentColor: 0x059669,
-    accentHex: '#059669',
-    xpReward: 80,
-    prerequisite: 'staff_drivethru',
-  },
-  {
-    id: 'arcade_zone',
-    label: 'MEGA ARCADE',
-    sublabel: 'Passive Cash Tower ($36/5s)',
-    cost: 205,
-    x: -33.4,
-    z: 6.4,
-    accentColor: 0x7c3aed,
-    accentHex: '#7c3aed',
     xpReward: 90,
-    prerequisite: 'expand_foodcourt',
+    prerequisite: 'drive_thru',
+  },
+  {
+    id: 'cold_vault',
+    label: 'BLAST CHILLER',
+    sublabel: 'Passive Cash Tower (+$30/7s) + +10% Cold Chain Bonus',
+    cost: 640,
+    x: -32.2,
+    z: -13.0,
+    accentColor: 0x0ea5e9,
+    accentHex: '#0ea5e9',
+    xpReward: 105,
+    prerequisite: 'expand_coldstorage',
   },
   {
     id: 'warehouse_autoloader',
     label: 'ROBOTIC AUTO-LOADER',
     sublabel: 'Auto-Delivers +4 Crates Every 6s!',
-    cost: 215,
+    cost: 680,
     x: -1.6,
     z: -13.4,
     accentColor: 0x3b82f6,
     accentHex: '#3b82f6',
-    xpReward: 90,
+    xpReward: 105,
     prerequisite: 'staff_stocker',
   },
   {
-    id: 'station_sushi',
-    label: 'SUSHI CONVEYOR',
-    sublabel: 'Food Court Salmon Rolls ($68)',
-    cost: 225,
-    x: -29.2,
-    z: -2.6,
-    accentColor: 0xe11d48,
-    accentHex: '#e11d48',
-    xpReward: 95,
-    prerequisite: 'station_pizza',
+    id: 'drivethru_lane2',
+    label: 'DRIVE-THRU TURBO LANE',
+    sublabel: '1.8x Faster Cars & 1.75x Drive-Thru Cash!',
+    cost: 720,
+    x: 10.6,
+    z: 4.8,
+    accentColor: 0x059669,
+    accentHex: '#059669',
+    xpReward: 110,
+    prerequisite: 'staff_drivethru',
   },
   {
     id: 'dept_household',
     label: 'HOUSEHOLD CARE',
-    sublabel: 'Home Care Super Rack ($46)',
-    cost: 235,
+    sublabel: 'Home Care Super Rack ($30)',
+    cost: 740,
     x: 4.2,
     z: -5.6,
     accentColor: 0x0f766e,
     accentHex: '#0f766e',
-    xpReward: 80,
-    prerequisite: 'dept_dairy',
+    xpReward: 105,
+    prerequisite: 'dept_frozen',
   },
   {
-    id: 'ev_chargers',
-    label: 'EV SUPERCHARGERS',
-    sublabel: 'Passive Cash Tower ($44/5.5s)',
-    cost: 245,
-    x: 22.8,
+    id: 'expand_coldstorage',
+    label: 'EXPAND: COLD STORAGE',
+    sublabel: 'NW Chilled Floor! +15% Cold Profit & Walk-In Chiller',
+    cost: 780,
+    x: -25.2,
+    z: -11.4,
+    accentColor: 0x0284c7,
+    accentHex: '#0284c7',
+    xpReward: 120,
+    prerequisite: 'expand_bakery',
+  },
+  {
+    id: 'expand_cafe',
+    label: 'EXPAND: CAFE PATIO',
+    sublabel: 'Open South Outdoor Espresso & Fountain Plaza',
+    cost: 1050,
+    x: -5.6,
     z: 11.4,
-    accentColor: 0x10b981,
-    accentHex: '#10b981',
-    xpReward: 95,
-    prerequisite: 'drivethru_lane2',
+    accentColor: 0xd97706,
+    accentHex: '#d97706',
+    xpReward: 130,
+    prerequisite: 'expand_bakery',
   },
   {
-    id: 'dept_toys',
-    label: 'TOY EMPORIUM',
-    sublabel: 'Mega Plush & Toys ($64)',
-    cost: 255,
-    x: -24.2,
-    z: -6.8,
-    accentColor: 0x8b5cf6,
-    accentHex: '#8b5cf6',
+    id: 'station_cafe',
+    label: 'PLAZA ESPRESSO',
+    sublabel: 'Outdoor Espresso Patio ($34)',
+    cost: 560,
+    x: -10.8,
+    z: 13.8,
+    accentColor: 0x92400e,
+    accentHex: '#92400e',
     xpReward: 95,
-    prerequisite: 'dept_flowers',
+    prerequisite: 'expand_cafe',
   },
   {
-    id: 'station_burgers',
-    label: 'SMASH BURGER GRILL',
-    sublabel: 'Food Court Cheeseburgers ($62)',
-    cost: 260,
-    x: -29.2,
-    z: -7.2,
-    accentColor: 0xb45309,
-    accentHex: '#b45309',
-    xpReward: 95,
-    prerequisite: 'station_sushi',
+    id: 'plaza_fountain_vip',
+    label: 'GOLD FOUNTAIN UPGRADE',
+    sublabel: '+20% Storewide Prices & VIP Aura!',
+    cost: 780,
+    x: 5.5,
+    z: 12.2,
+    accentColor: 0xeab308,
+    accentHex: '#eab308',
+    xpReward: 115,
+    prerequisite: 'expand_cafe',
   },
-  // ---- TIER 4: LUXURY GALLERIA, PET SPA & MEGA AUTOMATION ($265 - $450) ----
-  {
-    id: 'pet_spa',
-    label: 'LUXURY PET SPA',
-    sublabel: 'Passive Cash Tower ($48/5s)',
-    cost: 265,
-    x: -26.4,
-    z: 17.4,
-    accentColor: 0xf43f5e,
-    accentHex: '#f43f5e',
-    xpReward: 100,
-    prerequisite: 'expand_garden',
-  },
+  // ---- STAGE 4: SUPERMARKET -> MEGA PLAZA ($890 - $1,800) ----
   {
     id: 'staff_cashier_2',
     label: 'HIRE CASHIER #2',
     sublabel: '2nd Express Register Operator',
-    cost: 270,
+    cost: 890,
     x: 6.4,
     z: 7.4,
     accentColor: 0x14b8a6,
     accentHex: '#14b8a6',
-    xpReward: 85,
-    prerequisite: 'checkout_2',
-  },
-  {
-    id: 'dept_sneakers',
-    label: 'SNEAKER VAULT',
-    sublabel: 'NE Galleria Limited Kicks ($96)',
-    cost: 280,
-    x: 16.4,
-    z: -11.8,
-    accentColor: 0xef4444,
-    accentHex: '#ef4444',
-    xpReward: 110,
-    prerequisite: 'expand_galleria',
-  },
-  {
-    id: 'checkout_3',
-    label: 'CHECKOUT #3',
-    sublabel: '3rd Turbo Conveyor Lane',
-    cost: 290,
-    x: 1.8,
-    z: 4.4,
-    accentColor: 0x15803d,
-    accentHex: '#15803d',
-    xpReward: 85,
+    xpReward: 115,
     prerequisite: 'checkout_2',
   },
   {
     id: 'staff_stocker_2',
     label: 'HIRE STOCKER #2',
     sublabel: '2nd High-Speed Warehouse Runner',
-    cost: 295,
+    cost: 940,
     x: 2.2,
     z: -8.2,
     accentColor: 0x3b82f6,
     accentHex: '#3b82f6',
-    xpReward: 90,
+    xpReward: 120,
     prerequisite: 'staff_stocker',
+  },
+  {
+    id: 'checkout_3',
+    label: 'CHECKOUT #3',
+    sublabel: '3rd Turbo Conveyor Lane',
+    cost: 960,
+    x: 1.8,
+    z: 4.4,
+    accentColor: 0x15803d,
+    accentHex: '#15803d',
+    xpReward: 120,
+    prerequisite: 'checkout_2',
+  },
+  {
+    id: 'ev_chargers',
+    label: 'EV SUPERCHARGERS',
+    sublabel: 'Passive Cash Tower ($32/7s)',
+    cost: 1150,
+    x: 22.8,
+    z: 11.4,
+    accentColor: 0x10b981,
+    accentHex: '#10b981',
+    xpReward: 130,
+    prerequisite: 'drivethru_lane2',
+  },
+  {
+    id: 'expand_foodcourt',
+    label: 'EXPAND: FOOD COURT',
+    sublabel: 'Massive West Wing! Pizza, Sushi, Burgers & Arcade',
+    cost: 1450,
+    x: -21.2,
+    z: 2.0,
+    accentColor: 0xdc2626,
+    accentHex: '#dc2626',
+    xpReward: 150,
+    prerequisite: 'expand_coldstorage',
+  },
+  {
+    id: 'dept_flowers',
+    label: 'FLOWER BOUTIQUE',
+    sublabel: 'Food Court Luxury Bouquets ($32)',
+    cost: 680,
+    x: -24.2,
+    z: 6.2,
+    accentColor: 0xf43f5e,
+    accentHex: '#f43f5e',
+    xpReward: 105,
+    prerequisite: 'expand_foodcourt',
+  },
+  {
+    id: 'station_pizza',
+    label: 'PIZZA OVEN',
+    sublabel: 'Food Court Brick Oven ($40)',
+    cost: 780,
+    x: -29.2,
+    z: 2.0,
+    accentColor: 0xdc2626,
+    accentHex: '#dc2626',
+    xpReward: 115,
+    prerequisite: 'expand_foodcourt',
+  },
+  {
+    id: 'arcade_zone',
+    label: 'MEGA ARCADE',
+    sublabel: 'Passive Cash Tower ($26/7s)',
+    cost: 920,
+    x: -33.4,
+    z: 6.4,
+    accentColor: 0x7c3aed,
+    accentHex: '#7c3aed',
+    xpReward: 125,
+    prerequisite: 'expand_foodcourt',
+  },
+  {
+    id: 'dept_toys',
+    label: 'TOY EMPORIUM',
+    sublabel: 'Mega Plush & Toys ($46)',
+    cost: 980,
+    x: -24.2,
+    z: -6.8,
+    accentColor: 0x8b5cf6,
+    accentHex: '#8b5cf6',
+    xpReward: 125,
+    prerequisite: 'dept_flowers',
+  },
+  {
+    id: 'station_sushi',
+    label: 'SUSHI CONVEYOR',
+    sublabel: 'Food Court Salmon Rolls ($48)',
+    cost: 1050,
+    x: -29.2,
+    z: -2.6,
+    accentColor: 0xe11d48,
+    accentHex: '#e11d48',
+    xpReward: 130,
+    prerequisite: 'station_pizza',
+  },
+  {
+    id: 'station_burgers',
+    label: 'SMASH BURGER GRILL',
+    sublabel: 'Food Court Cheeseburgers ($44)',
+    cost: 1180,
+    x: -29.2,
+    z: -7.2,
+    accentColor: 0xb45309,
+    accentHex: '#b45309',
+    xpReward: 135,
+    prerequisite: 'station_sushi',
   },
   {
     id: 'vr_arena',
     label: 'CYBER VR ARENA',
-    sublabel: 'Passive Cash Tower ($52/5s)',
-    cost: 310,
+    sublabel: 'Passive Cash Tower ($38/6.8s)',
+    cost: 1350,
     x: -24.2,
     z: 0.4,
     accentColor: 0x06b6d4,
     accentHex: '#06b6d4',
-    xpReward: 110,
+    xpReward: 145,
     prerequisite: 'arcade_zone',
   },
   {
-    id: 'dept_perfume',
-    label: 'PERFUME SALON',
-    sublabel: 'NE Galleria Royal Scents ($108)',
-    cost: 325,
-    x: 22.8,
-    z: -6.0,
-    accentColor: 0xc084fc,
-    accentHex: '#c084fc',
-    xpReward: 115,
-    prerequisite: 'dept_sneakers',
+    id: 'expand_garden',
+    label: 'EXPAND: GARDEN PLAZA',
+    sublabel: 'Open SW Wing! Gelato Cart, Pet Spa & VIP Valet',
+    cost: 1750,
+    x: -21.2,
+    z: 13.8,
+    accentColor: 0x10b981,
+    accentHex: '#10b981',
+    xpReward: 165,
+    prerequisite: 'expand_cafe',
+  },
+  {
+    id: 'station_gelato',
+    label: 'GELATO CART',
+    sublabel: 'SW Garden Swirl Cones ($42)',
+    cost: 840,
+    x: -26.8,
+    z: 13.4,
+    accentColor: 0x06b6d4,
+    accentHex: '#06b6d4',
+    xpReward: 120,
+    prerequisite: 'expand_garden',
+  },
+  {
+    id: 'pet_spa',
+    label: 'LUXURY PET SPA',
+    sublabel: 'Passive Cash Tower ($36/6.8s)',
+    cost: 1120,
+    x: -26.4,
+    z: 17.4,
+    accentColor: 0xf43f5e,
+    accentHex: '#f43f5e',
+    xpReward: 135,
+    prerequisite: 'expand_garden',
   },
   {
     id: 'valet_lot',
     label: 'VIP VALET HUB',
-    sublabel: 'Passive Cash Tower ($60/5s)',
-    cost: 335,
+    sublabel: 'Passive Cash Tower ($46/6.5s)',
+    cost: 1420,
     x: -33.6,
     z: 16.8,
     accentColor: 0xf59e0b,
     accentHex: '#f59e0b',
-    xpReward: 115,
+    xpReward: 150,
     prerequisite: 'pet_spa',
+  },
+  // ---- STAGE 5 & 6: LUXURY GALLERIA & HYPER-MALL EMPIRE ($1,480 - $3,400) ----
+  {
+    id: 'dept_electronics',
+    label: 'TECH PAVILION',
+    sublabel: 'High-Margin VIP Gadgets ($54)',
+    cost: 1480,
+    x: 4.2,
+    z: -1.0,
+    accentColor: 0x7c3aed,
+    accentHex: '#7c3aed',
+    xpReward: 155,
+    prerequisite: 'dept_household',
   },
   {
     id: 'checkout_4',
     label: 'CHECKOUT #4',
     sublabel: '4th Hyper-Speed Express Lane',
-    cost: 345,
+    cost: 1680,
     x: -1.4,
     z: 4.4,
     accentColor: 0x166534,
     accentHex: '#166534',
-    xpReward: 100,
+    xpReward: 160,
     prerequisite: 'checkout_3',
   },
   {
-    id: 'dept_electronics',
-    label: 'TECH PAVILION',
-    sublabel: 'High-Margin VIP Gadgets ($82)',
-    cost: 360,
-    x: 4.2,
-    z: -1.0,
-    accentColor: 0x7c3aed,
-    accentHex: '#7c3aed',
-    xpReward: 120,
-    prerequisite: 'dept_household',
+    id: 'expand_galleria',
+    label: 'EXPAND: VIP GALLERIA',
+    sublabel: 'NE Marble Wing! Jewelry, Sneakers, Perfume & Cinema',
+    cost: 2450,
+    x: 10.4,
+    z: -7.0,
+    accentColor: 0xeab308,
+    accentHex: '#eab308',
+    xpReward: 195,
+    prerequisite: 'expand_foodcourt',
+  },
+  {
+    id: 'dept_sneakers',
+    label: 'SNEAKER VAULT',
+    sublabel: 'NE Galleria Limited Kicks ($68)',
+    cost: 1350,
+    x: 16.4,
+    z: -11.8,
+    accentColor: 0xef4444,
+    accentHex: '#ef4444',
+    xpReward: 150,
+    prerequisite: 'expand_galleria',
+  },
+  {
+    id: 'dept_perfume',
+    label: 'PERFUME SALON',
+    sublabel: 'NE Galleria Royal Scents ($78)',
+    cost: 1680,
+    x: 22.8,
+    z: -6.0,
+    accentColor: 0xc084fc,
+    accentHex: '#c084fc',
+    xpReward: 165,
+    prerequisite: 'dept_sneakers',
   },
   {
     id: 'dept_jewelry',
     label: 'DIAMOND JEWELRY',
-    sublabel: 'NE Galleria Luxury Rings ($124)',
-    cost: 390,
+    sublabel: 'NE Galleria Luxury Rings ($92)',
+    cost: 2150,
     x: 16.4,
     z: -6.0,
     accentColor: 0xeab308,
     accentHex: '#eab308',
-    xpReward: 140,
+    xpReward: 185,
     prerequisite: 'dept_perfume',
   },
   {
     id: 'cinema_lounge',
     label: 'VIP LUXURY CINEMA',
-    sublabel: 'Ultimate Passive Cash Tower ($82/5s)',
-    cost: 440,
+    sublabel: 'Ultimate Passive Cash Tower ($64/6.2s)',
+    cost: 2650,
     x: 23.4,
     z: -12.4,
     accentColor: 0xeab308,
     accentHex: '#eab308',
-    xpReward: 160,
+    xpReward: 210,
     prerequisite: 'dept_jewelry',
   },
   {
     id: 'expand_electronics',
     label: 'EXPAND: ELECTRONICS WING',
     sublabel: 'Neon Cyber Floor! +20% Tech Profit & Drone Hub',
-    cost: 210,
+    cost: 3400,
     x: 26.2,
     z: -9.7,
     accentColor: 0x06b6d4,
     accentHex: '#06b6d4',
-    xpReward: 135,
+    xpReward: 235,
     prerequisite: 'expand_galleria',
   },
   {
     id: 'tech_showcase',
     label: 'CYBER TECH LAB',
-    sublabel: 'Passive Cash Tower (+$92/5s) + +15% Tech Bonus',
-    cost: 290,
+    sublabel: 'Passive Cash Tower (+$72/6.2s) + +15% Tech Bonus',
+    cost: 2200,
     x: 33.4,
     z: -12.6,
     accentColor: 0x06b6d4,
     accentHex: '#06b6d4',
-    xpReward: 150,
+    xpReward: 195,
     prerequisite: 'expand_electronics',
   },
   {
     id: 'drone_hub',
     label: 'DRONE DELIVERY PAD',
-    sublabel: 'Passive Cash Tower (+$112/5s) + +2.5m Cash Magnet!',
-    cost: 390,
+    sublabel: 'Passive Cash Tower (+$88/6s) + +2.5m Cash Magnet!',
+    cost: 3100,
     x: 34.4,
     z: -6.4,
     accentColor: 0x8b5cf6,
     accentHex: '#8b5cf6',
-    xpReward: 185,
+    xpReward: 240,
     prerequisite: 'tech_showcase',
   },
 ];
@@ -1417,11 +1493,11 @@ export const UPGRADE_CONFIGS: UpgradeConfig[] = [
   {
     key: 'playerSpeed',
     label: 'Turbo Sneakers',
-    description: '+14% sprint speed across all 8 mega-mall wings',
+    description: '+7% smooth walking speed across all wings',
     category: 'manager',
     maxLevel: 6,
-    baseCost: 55,
-    costMultiplier: 1.65,
+    baseCost: 95,
+    costMultiplier: 1.85,
   },
   {
     key: 'playerCapacity',
@@ -1429,8 +1505,8 @@ export const UPGRADE_CONFIGS: UpgradeConfig[] = [
     description: '+2 visible items stacked in your hands',
     category: 'manager',
     maxLevel: 6,
-    baseCost: 65,
-    costMultiplier: 1.7,
+    baseCost: 115,
+    costMultiplier: 1.85,
   },
   {
     key: 'shelfCapacity',
@@ -1438,8 +1514,8 @@ export const UPGRADE_CONFIGS: UpgradeConfig[] = [
     description: '+4 shelf capacity across every department',
     category: 'store',
     maxLevel: 5,
-    baseCost: 85,
-    costMultiplier: 1.75,
+    baseCost: 150,
+    costMultiplier: 1.9,
   },
   {
     key: 'checkoutSpeed',
@@ -1447,8 +1523,8 @@ export const UPGRADE_CONFIGS: UpgradeConfig[] = [
     description: '+25% faster scanning & Drive-Thru car bagging',
     category: 'store',
     maxLevel: 6,
-    baseCost: 80,
-    costMultiplier: 1.72,
+    baseCost: 140,
+    costMultiplier: 1.88,
   },
   {
     key: 'staffSpeed',
@@ -1456,8 +1532,8 @@ export const UPGRADE_CONFIGS: UpgradeConfig[] = [
     description: '+20% movement & crafting speed for all 7 staff',
     category: 'store',
     maxLevel: 6,
-    baseCost: 110,
-    costMultiplier: 1.78,
+    baseCost: 220,
+    costMultiplier: 1.9,
   },
   {
     key: 'storeMarketing',
@@ -1465,8 +1541,8 @@ export const UPGRADE_CONFIGS: UpgradeConfig[] = [
     description: '+20% shopper swarm, Drive-Thru cars & VIP Limo odds',
     category: 'store',
     maxLevel: 6,
-    baseCost: 115,
-    costMultiplier: 1.8,
+    baseCost: 240,
+    costMultiplier: 1.95,
   },
   {
     key: 'storeRemodel',
@@ -1474,8 +1550,8 @@ export const UPGRADE_CONFIGS: UpgradeConfig[] = [
     description: 'Visually upgrades fixtures (Oak → Chrome → Gold) & +18% all prices!',
     category: 'store',
     maxLevel: 2,
-    baseCost: 220,
-    costMultiplier: 2.3,
+    baseCost: 650,
+    costMultiplier: 2.5,
   },
 ];
 
@@ -1492,7 +1568,7 @@ export const EMPLOYEE_CATALOG: {
     zoneId: 'staff_cashier',
     name: 'Express Cashier #1',
     description: 'Operates indoor checkout lanes and scans shopper baskets rapidly.',
-    cost: 90,
+    cost: 145,
     dailyWage: 25,
   },
   {
@@ -1500,15 +1576,15 @@ export const EMPLOYEE_CATALOG: {
     zoneId: 'staff_cashier_2',
     name: 'Express Cashier #2',
     description: 'Runs a second checkout register simultaneously during mega rushes.',
-    cost: 270,
-    dailyWage: 32,
+    cost: 890,
+    dailyWage: 38,
   },
   {
     role: 'stocker',
     zoneId: 'staff_stocker',
     name: 'Warehouse Stocker #1',
     description: 'Hauls crates from the Warehouse bay to refill depleted aisles automatically.',
-    cost: 125,
+    cost: 260,
     dailyWage: 30,
   },
   {
@@ -1516,44 +1592,44 @@ export const EMPLOYEE_CATALOG: {
     zoneId: 'staff_stocker_2',
     name: 'Warehouse Stocker #2',
     description: 'Extra warehouse runner keeping Luxury Galleria & Food Court fully stocked.',
-    cost: 295,
-    dailyWage: 36,
+    cost: 940,
+    dailyWage: 42,
   },
   {
     role: 'baker',
     zoneId: 'staff_baker',
     name: 'Artisan Chef & Barista',
     description: 'Loads raw ingredients into Bakery, Juice, Donuts, Pizza, Sushi, Burgers & Gelato.',
-    cost: 160,
-    dailyWage: 34,
+    cost: 540,
+    dailyWage: 36,
   },
   {
     role: 'drivethru',
     zoneId: 'staff_drivethru',
     name: 'Drive-Thru Specialist',
     description: 'Serves Drive-Thru cars non-stop and sweeps giant register cash towers.',
-    cost: 185,
-    dailyWage: 35,
+    cost: 580,
+    dailyWage: 38,
   },
   {
     role: 'security',
     zoneId: 'staff_security',
     name: 'Plaza Security Guard',
     description: 'Sprints after sneaky shoplifters, tackles them for bounties, and cleans spills.',
-    cost: 175,
-    dailyWage: 28,
+    cost: 520,
+    dailyWage: 30,
   },
 ];
 
 export function createFreshWorldSnapshot(): WorldStoreSnapshot {
   return {
-    unlockedZones: ['dept_grocery', 'dept_beverages', 'dept_snacks', 'drive_thru'],
+    unlockedZones: [],
     padProgress: {},
     warehouseStock: {
-      grocery: 40,
-      beverages: 30,
+      grocery: 30,
+      beverages: 24,
       dairy: 22,
-      snacks: 26,
+      snacks: 20,
       frozen: 18,
       household: 16,
       electronics: 12,
@@ -1572,26 +1648,26 @@ export function createFreshWorldSnapshot(): WorldStoreSnapshot {
       perfume: 14,
     },
     shelfStock: {
-      grocery: 7, // Leave room for immediate satisfying tutorial restock!
-      beverages: 10,
-      dairy: 10,
-      snacks: 9,
-      frozen: 10,
-      household: 8,
-      electronics: 8,
-      croissant: 6,
-      smoothie: 6,
-      donuts: 6,
-      espresso: 6,
-      pizza: 6,
-      sushi: 6,
-      burgers: 6,
-      flowers: 8,
-      toys: 8,
-      gelato: 6,
-      jewelry: 8,
-      sneakers: 8,
-      perfume: 8,
+      grocery: 2, // Pre-seeded with 2 starter apples when built so first shopper buys right away & leaves room for tutorial restock!
+      beverages: 0,
+      dairy: 0,
+      snacks: 0,
+      frozen: 0,
+      household: 0,
+      electronics: 0,
+      croissant: 0,
+      smoothie: 0,
+      donuts: 0,
+      espresso: 0,
+      pizza: 0,
+      sushi: 0,
+      burgers: 0,
+      flowers: 0,
+      toys: 0,
+      gelato: 0,
+      jewelry: 0,
+      sneakers: 0,
+      perfume: 0,
     },
     priceTiers: {
       grocery: 'standard',
@@ -1622,7 +1698,7 @@ export function createInitialSaveState(): SaveState {
   const initialWorld = createFreshWorldSnapshot();
   return {
     version: SAVE_VERSION,
-    cash: 140,
+    cash: 35, // Exact seed capital for Step 1 ($15 Produce Stand) + Step 2 ($20 Checkout #1)!
     xp: 0,
     level: 1,
     dayNumber: 1,
@@ -1634,6 +1710,7 @@ export function createInitialSaveState(): SaveState {
     itemsSold: 0,
     shelvesRestocked: 0,
     spillsCleaned: 0,
+    trashCleaned: 0,
     artisanCrafted: 0,
     driveThruServed: 0,
     thievesCaught: 0,
@@ -1682,6 +1759,8 @@ export function createInitialSaveState(): SaveState {
       storeRemodel: 0,
     },
     claimedAchievements: [],
+    claimedStageMilestones: [1],
+    claimedStarMilestones: [],
     activeWorldId: 'suburbs',
     unlockedWorlds: ['suburbs'],
     worldSnapshots: {},
@@ -1879,8 +1958,8 @@ export function getNextExpansionHint(save: SaveState): NextExpansionHint | null 
   if (candidates.length === 0) return null;
   candidates.sort((a, b) => {
     // Prioritize affordable Wing Land Deeds first, then any affordable pad, then cheapest overall!
-    const aScore = (a.affordable ? 0 : 10000) + (a.isWingExpansion ? 0 : 150) + a.remainingCost;
-    const bScore = (b.affordable ? 0 : 10000) + (b.isWingExpansion ? 0 : 150) + b.remainingCost;
+    const aScore = (a.affordable ? 0 : 100000) + (a.isWingExpansion ? 0 : 5000) + a.remainingCost;
+    const bScore = (b.affordable ? 0 : 100000) + (b.isWingExpansion ? 0 : 5000) + b.remainingCost;
     return aScore - bScore;
   });
   return candidates[0];
@@ -1982,23 +2061,23 @@ export function getUpgradeCost(key: UpgradeKey, currentLevel: number): number {
 export const PRIZE_WHEEL_SLICES: PrizeWheelSlice[] = [
   {
     id: 'cash_small',
-    label: '$180 CASH',
+    label: '$45 CASH',
     kind: 'cash',
-    amount: 180,
+    amount: 45,
     colorHex: '#10b981',
   },
   {
     id: 'fever_instant',
     label: 'HYPER FEVER!',
     kind: 'fever',
-    amount: 15,
+    amount: 14,
     colorHex: '#f59e0b',
   },
   {
     id: 'cash_mega',
-    label: '$380 JACKPOT',
+    label: '$125 JACKPOT',
     kind: 'cash',
-    amount: 380,
+    amount: 125,
     colorHex: '#eab308',
   },
   {
@@ -2017,9 +2096,9 @@ export const PRIZE_WHEEL_SLICES: PrizeWheelSlice[] = [
   },
   {
     id: 'cash_bonus',
-    label: '$250 BONUS',
+    label: '$75 BONUS',
     kind: 'cash',
-    amount: 250,
+    amount: 75,
     colorHex: '#ef4444',
   },
 ];
@@ -2035,22 +2114,56 @@ export function computeFeverGain(currentPct: number, add: number): {
   return { nextPct: sum, triggered: false };
 }
 
+export const RUSH_HOUR_DURATION_SEC = 18;
+export const RUSH_HOUR_INTERVAL_SEC = 45;
+export const RUSH_HOUR_INITIAL_DELAY_SEC = 24;
+export const RUSH_HOUR_SPEED_MULT = 2.0;
+
+export function getRushHourCapacityBonus(baseCapacity: number, isRushHour: boolean): number {
+  if (baseCapacity <= 0 || !isRushHour) return baseCapacity;
+  const bonus = Math.max(4, Math.round(baseCapacity * 0.5));
+  return Math.min(30, baseCapacity + bonus);
+}
+
+export function getCustomerSpawnInterval(marketingLevel: number, isRushHour: boolean): number {
+  const marketingSpeedup = 1 + marketingLevel * 0.14;
+  if (isRushHour) {
+    return Math.max(0.55, 1.15 / marketingSpeedup);
+  }
+  return Math.max(1.1, 3.2 / marketingSpeedup);
+}
+
+export const PLAYER_BASE_SPEED = 6.0;
+export const PLAYER_SPEED_STEP = 0.07;
+export const PLAYER_SOFT_CAP_START = 12.6;
+export const PLAYER_MAX_SPEED = 14.2;
+
 export function getPlayerSpeed(
   level: number,
   hasTurboBoost = false,
   extraMult = 1.0,
   ridingScooter = false,
   isDashing = false,
+  isRushHour = false,
 ): number {
-  const base = 7.4 * (1 + level * 0.14) * extraMult;
-  const scooterMult = ridingScooter ? 1.5 : 1.0;
-  const dashMult = isDashing ? 1.55 : 1.0;
-  const boostMult = hasTurboBoost ? 1.55 : 1.0;
-  return base * scooterMult * dashMult * boostMult;
+  const safeLevel = Math.max(0, level);
+  const base = PLAYER_BASE_SPEED * (1 + safeLevel * PLAYER_SPEED_STEP) * extraMult;
+  const scooterMult = ridingScooter ? 1.25 : 1.0;
+  const dashMult = isDashing ? 1.32 : 1.0;
+  const boostMult = hasTurboBoost ? 1.25 : 1.0;
+  const rushMult = isRushHour ? RUSH_HOUR_SPEED_MULT : 1.0;
+  const raw = base * scooterMult * dashMult * boostMult * rushMult;
+  if (raw <= PLAYER_SOFT_CAP_START) return raw;
+  const headroom = PLAYER_MAX_SPEED - PLAYER_SOFT_CAP_START;
+  return PLAYER_SOFT_CAP_START + headroom * (1 - Math.exp(-(raw - PLAYER_SOFT_CAP_START) / 4.5));
 }
 
-export function getPlayerCarryCapacity(level: number, ridingScooter = false): number {
-  return 6 + level * 2 + (ridingScooter ? 4 : 0);
+export function getPlayerCarryCapacity(
+  level: number,
+  ridingScooter = false,
+  hasMegaCarryBoost = false,
+): number {
+  return 6 + level * 2 + (ridingScooter ? 4 : 0) + (hasMegaCarryBoost ? 6 : 0);
 }
 
 export function getCheckoutSpeedMultiplier(level: number): number {
@@ -2058,15 +2171,175 @@ export function getCheckoutSpeedMultiplier(level: number): number {
 }
 
 export function getStaffSpeed(level: number): number {
-  return 5.0 * (1 + level * 0.2);
+  return 4.6 * (1 + Math.max(0, level) * 0.12);
+}
+
+export const STORE_STAGE_TIERS: {
+  stageNumber: number;
+  minUnlocked: number;
+  title: string;
+  accentHex: string;
+}[] = [
+  { stageNumber: 1, minUnlocked: 0, title: 'EMPTY SHOP', accentHex: '#94a3b8' },
+  { stageNumber: 2, minUnlocked: 2, title: 'MINI MART', accentHex: '#10b981' },
+  { stageNumber: 3, minUnlocked: 6, title: 'CORNER MARKET', accentHex: '#0ea5e9' },
+  { stageNumber: 4, minUnlocked: 14, title: 'SUPERMARKET', accentHex: '#f59e0b' },
+  { stageNumber: 5, minUnlocked: 28, title: 'MEGA PLAZA', accentHex: '#ec4899' },
+  { stageNumber: 6, minUnlocked: 42, title: 'HYPER-MALL EMPIRE', accentHex: '#eab308' },
+];
+
+export function getStoreStageInfo(unlockedZones: MarketZoneId[]): StoreStageInfo {
+  const count = unlockedZones.length;
+  let idx = 0;
+  for (let i = 0; i < STORE_STAGE_TIERS.length; i++) {
+    if (count >= STORE_STAGE_TIERS[i].minUnlocked) {
+      idx = i;
+    }
+  }
+  const cur = STORE_STAGE_TIERS[idx];
+  const next = STORE_STAGE_TIERS[idx + 1] ?? null;
+  if (!next) {
+    return {
+      stageNumber: cur.stageNumber,
+      title: cur.title,
+      nextTitle: null,
+      currentCount: count,
+      nextTarget: UNLOCK_PADS.length,
+      progressPct: Math.min(100, Math.round((count / Math.max(1, UNLOCK_PADS.length)) * 100)),
+      accentHex: cur.accentHex,
+    };
+  }
+  const span = Math.max(1, next.minUnlocked - cur.minUnlocked);
+  const progressPct = Math.min(100, Math.max(0, Math.round(((count - cur.minUnlocked) / span) * 100)));
+  return {
+    stageNumber: cur.stageNumber,
+    title: cur.title,
+    nextTitle: next.title,
+    currentCount: count,
+    nextTarget: next.minUnlocked,
+    progressPct,
+    accentHex: cur.accentHex,
+  };
+}
+
+export const WAREHOUSE_AUTO_REFILL_BASE_SEC = 5.0;
+export const WAREHOUSE_BAY_AUTO_CAP = 32;
+
+export function getWarehouseAutoRefillInterval(save: SaveState): number {
+  const hasAutoLoader = save.unlockedZones.includes('warehouse_autoloader');
+  const speedReduction = Math.min(1.6, save.upgrades.staffSpeed * 0.25);
+  const base = hasAutoLoader ? 2.5 : WAREHOUSE_AUTO_REFILL_BASE_SEC;
+  return Math.max(1.8, base - speedReduction);
+}
+
+/**
+ * Automatically refills unlocked raw warehouse bays for FREE on a steady timer
+ * so players never need to open a menu or buy crates, while keeping the fun
+ * physical carry-and-restock arcade loop alive.
+ */
+export function applyWarehouseAutoRefill(save: SaveState): DepartmentId[] {
+  const hasAutoLoader = save.unlockedZones.includes('warehouse_autoloader');
+  const addAmount = hasAutoLoader ? 4 : 2;
+  const maxCap = hasAutoLoader ? 60 : WAREHOUSE_BAY_AUTO_CAP;
+  const refilled: DepartmentId[] = [];
+  for (const def of DEPARTMENT_DEFS) {
+    if (def.isArtisan) continue;
+    if (!save.unlockedZones.includes(def.zoneId)) continue;
+    const cur = save.warehouseStock[def.id] ?? 0;
+    if (cur < maxCap) {
+      save.warehouseStock[def.id] = Math.min(maxCap, cur + addAmount);
+      refilled.push(def.id);
+    }
+  }
+  return refilled;
+}
+
+export const STAGE_MILESTONE_REWARDS: Record<number, number> = {
+  2: 45,
+  3: 110,
+  4: 240,
+  5: 450,
+  6: 900,
+};
+
+export const STAR_MILESTONE_REWARDS: { stars: number; cash: number }[] = [
+  { stars: 2.0, cash: 60 },
+  { stars: 2.5, cash: 100 },
+  { stars: 3.0, cash: 160 },
+  { stars: 3.5, cash: 240 },
+  { stars: 4.0, cash: 360 },
+  { stars: 4.5, cash: 500 },
+  { stars: 5.0, cash: 850 },
+];
+
+export function claimDueMilestones(save: SaveState): {
+  cashAwarded: number;
+  labels: string[];
+} {
+  const worldMult = getWorldMultiplier(save.activeWorldId);
+  const stage = getStoreStageInfo(save.unlockedZones);
+  const starRating = calculateStoreRating(save);
+  let cashAwarded = 0;
+  const labels: string[] = [];
+
+  if (!Array.isArray(save.claimedStageMilestones)) {
+    save.claimedStageMilestones = [1];
+  }
+  if (!Array.isArray(save.claimedStarMilestones)) {
+    save.claimedStarMilestones = [];
+  }
+
+  for (let s = 2; s <= stage.stageNumber; s++) {
+    if (!save.claimedStageMilestones.includes(s)) {
+      save.claimedStageMilestones.push(s);
+      const bonus = Math.round((STAGE_MILESTONE_REWARDS[s] ?? 100) * worldMult);
+      save.cash += bonus;
+      save.totalRevenue += bonus;
+      cashAwarded += bonus;
+      const tier = STORE_STAGE_TIERS.find((t) => t.stageNumber === s);
+      labels.push(`STAGE ${s} ${tier?.title ?? ''} (+$${bonus})`.trim());
+    }
+  }
+
+  for (const m of STAR_MILESTONE_REWARDS) {
+    if (starRating >= m.stars && !save.claimedStarMilestones.includes(m.stars)) {
+      save.claimedStarMilestones.push(m.stars);
+      const bonus = Math.round(m.cash * worldMult);
+      save.cash += bonus;
+      save.totalRevenue += bonus;
+      cashAwarded += bonus;
+      labels.push(`${m.stars.toFixed(1)}★ STORE RATING (+$${bonus})`);
+    }
+  }
+
+  return { cashAwarded, labels };
+}
+
+export function getSpillCleanupTip(save: SaveState): number {
+  const stage = getStoreStageInfo(save.unlockedZones).stageNumber;
+  const worldMult = getWorldMultiplier(save.activeWorldId);
+  return Math.round((14 + stage * 6) * worldMult);
+}
+
+export function getLitterCleanupTip(save: SaveState): number {
+  const stage = getStoreStageInfo(save.unlockedZones).stageNumber;
+  const worldMult = getWorldMultiplier(save.activeWorldId);
+  return Math.round((7 + stage * 3) * worldMult);
+}
+
+export function getMaxActiveLitter(unlockedZones: MarketZoneId[]): number {
+  const hasCheckout = unlockedZones.some((z) => z.startsWith('checkout_'));
+  const hasDept = unlockedZones.some((z) => z.startsWith('dept_'));
+  if (!hasCheckout || !hasDept) return 0;
+  const extraWings = unlockedZones.filter((z) => z.startsWith('wing_')).length;
+  return Math.min(6, 3 + Math.floor(extraWings / 2));
 }
 
 export function calculateStoreRating(save: SaveState): number {
-  const starterCount = 4;
-  const unlockedExpansions = Math.max(0, save.unlockedZones.length - starterCount);
-  const expansionScore = (unlockedExpansions / Math.max(1, UNLOCK_PADS.length)) * 2.15;
-  const satScore = (Math.max(40, Math.min(100, save.satisfaction)) / 100) * 1.0;
-  const cleanScore = (Math.max(45, Math.min(100, save.cleanliness)) / 100) * 0.45;
+  const unlockedExpansions = Math.max(0, save.unlockedZones.length);
+  const expansionScore = (unlockedExpansions / Math.max(1, UNLOCK_PADS.length)) * 2.35;
+  const satScore = (Math.max(40, Math.min(100, save.satisfaction)) / 100) * 0.9;
+  const cleanScore = (Math.max(45, Math.min(100, save.cleanliness)) / 100) * 0.35;
   const remodelScore = (save.upgrades.storeRemodel ?? 0) * 0.25;
   const levelScore = Math.min(0.4, (save.level - 1) * 0.08);
   const raw = 1.0 + expansionScore + satScore + cleanScore + remodelScore + levelScore;
@@ -2177,24 +2450,14 @@ export function sanitizeSaveState(raw: unknown): SaveState {
   if (!raw || typeof raw !== 'object') return fallback;
   const obj = raw as Partial<SaveState>;
 
-  const validZones = new Set<MarketZoneId>([
-    'dept_grocery',
-    'dept_beverages',
-    'dept_snacks',
-    'drive_thru',
-    ...UNLOCK_PADS.map((p) => p.id),
-  ]);
+  const validZones = new Set<MarketZoneId>(UNLOCK_PADS.map((p) => p.id));
   const unlockedZones: MarketZoneId[] = Array.isArray(obj.unlockedZones)
     ? Array.from(
-        new Set<MarketZoneId>([
-          'dept_grocery',
-          'dept_beverages',
-          'dept_snacks',
-          'drive_thru',
-          ...obj.unlockedZones.filter((z): z is MarketZoneId => validZones.has(z)),
-        ]),
+        new Set<MarketZoneId>(
+          obj.unlockedZones.filter((z): z is MarketZoneId => validZones.has(z)),
+        ),
       )
-    : fallback.unlockedZones;
+    : [...fallback.unlockedZones];
 
   const clampNonNeg = (v: unknown, defVal: number) =>
     typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : defVal;
@@ -2277,6 +2540,7 @@ export function sanitizeSaveState(raw: unknown): SaveState {
     itemsSold: Math.floor(clampNonNeg(obj.itemsSold, 0)),
     shelvesRestocked: Math.floor(clampNonNeg(obj.shelvesRestocked, 0)),
     spillsCleaned: Math.floor(clampNonNeg(obj.spillsCleaned, 0)),
+    trashCleaned: Math.floor(clampNonNeg(obj.trashCleaned, 0)),
     artisanCrafted: Math.floor(clampNonNeg(obj.artisanCrafted, 0)),
     driveThruServed: Math.floor(clampNonNeg(obj.driveThruServed, 0)),
     thievesCaught: Math.floor(clampNonNeg(obj.thievesCaught, 0)),
@@ -2297,6 +2561,25 @@ export function sanitizeSaveState(raw: unknown): SaveState {
     upgrades,
     claimedAchievements: Array.isArray(obj.claimedAchievements)
       ? obj.claimedAchievements.filter((a): a is string => typeof a === 'string')
+      : [],
+    claimedStageMilestones: Array.isArray(obj.claimedStageMilestones)
+      ? Array.from(
+          new Set([
+            1,
+            ...obj.claimedStageMilestones.filter(
+              (n): n is number => typeof n === 'number' && Number.isFinite(n),
+            ),
+          ]),
+        )
+      : [1],
+    claimedStarMilestones: Array.isArray(obj.claimedStarMilestones)
+      ? Array.from(
+          new Set(
+            obj.claimedStarMilestones.filter(
+              (n): n is number => typeof n === 'number' && Number.isFinite(n),
+            ),
+          ),
+        )
       : [],
     activeWorldId,
     unlockedWorlds,

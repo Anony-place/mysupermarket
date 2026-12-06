@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { addInkOutline, toonMat } from '../graphics/ToonMaterials';
+import { CharacterEmote, CharacterMood } from '../systems/shopperEmotes';
 
 export type HatStyle = 'none' | 'cap' | 'apron' | 'hair' | 'crown' | 'visor' | 'chef' | 'bandit' | 'security';
 
@@ -29,12 +30,16 @@ export class CharacterRig {
   public readonly carryAnchor: THREE.Group;
   public readonly carriedMeshes: THREE.Object3D[] = [];
 
+  private readonly skinMat: THREE.MeshToonMaterial;
+  private readonly baseSkinColor: THREE.Color;
+  private readonly angerColor = new THREE.Color(0xef4444);
   private readonly shirtMat: THREE.MeshToonMaterial;
   private readonly pantsMat: THREE.MeshToonMaterial;
   private readonly headgearAnchor = new THREE.Group();
   private apronMesh: THREE.Mesh | null = null;
 
   private walkPhase = 0;
+  private idleTime = Math.random() * Math.PI * 2;
   private bubbleSprite: THREE.Sprite | null = null;
   private bubbleText = '';
   private bubbleBg = '';
@@ -42,6 +47,21 @@ export class CharacterRig {
   private scooterGroup: THREE.Group | null = null;
   private scooterWheels: THREE.Mesh[] = [];
   private ridingScooter = false;
+
+  // Expressive funny comedy animation states (zero per-frame heap allocations)
+  private activeEmote: CharacterEmote = 'none';
+  private emoteTimer = 0;
+  private emoteDuration = 0.45;
+  private moodPose: CharacterMood = 'normal';
+  private targetBlush = 0;
+  private currentBlush = 0;
+  private cartWheelieTilt = 0;
+  private stackSwayX = 0;
+  private stackSwayZ = 0;
+  private stackVelX = 0;
+  private stackVelZ = 0;
+  private prevYaw = 0;
+  private prevSpeed = 0;
 
   constructor(config: CharacterConfig) {
     this.group = new THREE.Group();
@@ -51,7 +71,10 @@ export class CharacterRig {
     const scale = config.scale ?? 1.0;
     this.group.scale.setScalar(scale);
 
-    const skinMat = toonMat(config.skinColor ?? 0xffdbb5);
+    const skinHex = config.skinColor ?? 0xffdbb5;
+    this.baseSkinColor = new THREE.Color(skinHex);
+    this.skinMat = toonMat(skinHex);
+    const skinMat = this.skinMat;
     this.shirtMat = toonMat(config.shirtColor);
     this.pantsMat = toonMat(config.pantsColor);
     const shoeMat = toonMat(0x1e293b);
@@ -258,6 +281,62 @@ export class CharacterRig {
     this.buildOutfitDetails(hatStyle, hatColor);
   }
 
+  /**
+   * Triggers a hilarious one-shot cartoon emote (backflip, victory spin, line hop, peek hop, shimmy, wheelie, mop spin, startle)!
+   */
+  public playEmote(
+    emote: Exclude<CharacterEmote, 'none'>,
+    durationSec?: number,
+  ): void {
+    // Do not let tiny catch_pop interrupt big celebratory flips, spins, or mop dances
+    if (
+      emote === 'catch_pop' &&
+      (this.activeEmote === 'victory_flip' ||
+        this.activeEmote === 'victory_spin' ||
+        this.activeEmote === 'victory_dance' ||
+        this.activeEmote === 'mop_spin') &&
+      this.emoteTimer > 0
+    ) {
+      return;
+    }
+    this.activeEmote = emote;
+    const defaultDurations: Record<Exclude<CharacterEmote, 'none'>, number> = {
+      happy_hop: 0.44,
+      victory_flip: 0.64,
+      victory_spin: 0.62,
+      victory_dance: 0.66,
+      line_hop: 0.5,
+      peek_hop: 0.52,
+      shimmy_dance: 0.52,
+      cart_wheelie: 0.52,
+      mop_spin: 0.54,
+      startle_jump: 0.42,
+      catch_pop: 0.18,
+    };
+    this.emoteDuration = durationSec ?? defaultDurations[emote];
+    this.emoteTimer = this.emoteDuration;
+  }
+
+  public setMoodPose(mood: CharacterMood): void {
+    this.moodPose = mood;
+  }
+
+  public setAngerBlush(level: number): void {
+    this.targetBlush = Math.max(0, Math.min(1, level));
+  }
+
+  public getCartWheelieTilt(): number {
+    return this.cartWheelieTilt;
+  }
+
+  public getActiveEmote(): CharacterEmote {
+    return this.emoteTimer > 0 ? this.activeEmote : 'none';
+  }
+
+  public getMoodPose(): CharacterMood {
+    return this.moodPose;
+  }
+
   public setTurboAura(active: boolean): void {
     if (active && !this.turboRing) {
       this.turboRing = new THREE.Mesh(
@@ -408,13 +487,72 @@ export class CharacterRig {
     }
   }
 
+  private updateCarryTowerPhysics(dt: number, speed: number): void {
+    const count = this.carriedMeshes.length;
+    if (count === 0) {
+      this.stackSwayX = 0;
+      this.stackSwayZ = 0;
+      this.stackVelX = 0;
+      this.stackVelZ = 0;
+      return;
+    }
+
+    // Angular turn velocity + forward acceleration inject spring impulse into the towering stack!
+    let yawDelta = this.group.rotation.y - this.prevYaw;
+    while (yawDelta > Math.PI) yawDelta -= Math.PI * 2;
+    while (yawDelta < -Math.PI) yawDelta += Math.PI * 2;
+    const safeDt = Math.max(0.008, dt);
+    const yawRate = Math.max(-8, Math.min(8, yawDelta / safeDt));
+    const accel = Math.max(-18, Math.min(18, (speed - this.prevSpeed) / safeDt));
+
+    const targetX = -yawRate * 0.042 + Math.sin(this.walkPhase) * (speed > 0.2 ? 0.032 : 0.006);
+    const targetZ = -accel * 0.012 - Math.min(0.14, speed * 0.011);
+
+    const stiffness = 68;
+    const damping = 9.5;
+    this.stackVelX += ((targetX - this.stackSwayX) * stiffness - this.stackVelX * damping) * dt;
+    this.stackVelZ += ((targetZ - this.stackSwayZ) * stiffness - this.stackVelZ * damping) * dt;
+    this.stackSwayX = Math.max(-0.42, Math.min(0.42, this.stackSwayX + this.stackVelX * dt));
+    this.stackSwayZ = Math.max(-0.38, Math.min(0.38, this.stackSwayZ + this.stackVelZ * dt));
+
+    for (let i = 0; i < count; i++) {
+      const mesh = this.carriedMeshes[i];
+      const heightFactor = i * (0.42 + i * 0.14);
+      mesh.position.set(
+        this.stackSwayX * heightFactor,
+        i * 0.22,
+        this.stackSwayZ * heightFactor,
+      );
+      mesh.rotation.z = -this.stackSwayX * (0.28 + i * 0.08);
+      mesh.rotation.x = this.stackSwayZ * (0.26 + i * 0.07);
+    }
+  }
+
   public updateAnimation(dt: number, speed: number, isCarrying: boolean): void {
+    this.idleTime += dt;
     if (this.turboRing && this.turboRing.visible) {
       this.turboRing.rotation.z += dt * 5.0;
     }
 
+    // Update wobbly towering carry stack before updating prevYaw/prevSpeed
+    this.updateCarryTowerPhysics(dt, speed);
+    this.prevYaw = this.group.rotation.y;
+    this.prevSpeed = speed;
+
+    // Smoothly interpolate anger blush tint on this character's head/hands
+    if (Math.abs(this.currentBlush - this.targetBlush) > 0.004) {
+      this.currentBlush += (this.targetBlush - this.currentBlush) * Math.min(1, dt * 6);
+      this.skinMat.color.copy(this.baseSkinColor).lerp(this.angerColor, this.currentBlush * 0.72);
+    }
+
+    // Reset transient head/body overrides before applying pose + emote
+    this.head.rotation.set(0, 0, 0);
+    this.head.scale.set(1, 1, 1);
+    this.bodyGroup.rotation.y = 0;
+    this.cartWheelieTilt = 0;
+
+    // 1. Scooter riding posture (still supports celebratory emotes!)
     if (this.ridingScooter && this.scooterGroup) {
-      // Smooth scooter stance + spinning wheels + playful speed lean!
       this.leftLeg.rotation.x = 0.08;
       this.rightLeg.rotation.x = -0.08;
       this.leftArm.rotation.x = isCarrying ? -1.18 : -0.82;
@@ -429,38 +567,196 @@ export class CharacterRig {
           w.rotation.x += dt * speed * 3.2;
         }
       }
+      this.applyEmoteOverlay(dt);
       return;
     }
 
-    this.bodyGroup.rotation.x = 0;
+    const carryCount = this.carriedMeshes.length;
+    const heavyLoad = carryCount >= 4;
 
+    // 2. Base locomotion or idle breathing / mood postures
     if (speed > 0.15) {
-      this.walkPhase += dt * Math.min(18, 6.5 + speed * 1.45);
-      const swing = Math.sin(this.walkPhase) * 0.72;
+      const rushCadence = this.moodPose === 'rush_lean' ? 1.28 : 1.0;
+      const heavyWaddle = heavyLoad ? 1.18 : 1.0;
+      this.walkPhase += dt * Math.min(18, (6.4 + speed * 1.38) * rushCadence * heavyWaddle);
+      const swing = Math.sin(this.walkPhase) * (heavyLoad ? 0.64 : 0.74);
       this.leftLeg.rotation.x = swing;
       this.rightLeg.rotation.x = -swing;
 
       if (isCarrying) {
-        this.leftArm.rotation.x = -1.18;
-        this.rightArm.rotation.x = -1.18;
+        this.leftArm.rotation.x = heavyLoad ? -1.32 : -1.18;
+        this.rightArm.rotation.x = heavyLoad ? -1.32 : -1.18;
       } else {
-        this.leftArm.rotation.x = -swing * 0.85;
-        this.rightArm.rotation.x = swing * 0.85;
+        this.leftArm.rotation.x = -swing * 0.88;
+        this.rightArm.rotation.x = swing * 0.88;
       }
+
       const bounce = Math.abs(Math.sin(this.walkPhase));
-      this.bodyGroup.position.y = bounce * 0.11;
-      this.bodyGroup.scale.set(1 + bounce * 0.045, 1 - bounce * 0.035, 1 + bounce * 0.045);
-      this.bodyGroup.rotation.z = Math.sin(this.walkPhase) * 0.055;
+      this.bodyGroup.position.y = bounce * (heavyLoad ? 0.095 : 0.115);
+      this.bodyGroup.scale.set(1 + bounce * 0.048, 1 - bounce * 0.038, 1 + bounce * 0.048);
+
+      // Comical heavy-load backward lean + big waddle OR Rush Hour forward sprint lean!
+      if (this.moodPose === 'rush_lean') {
+        this.bodyGroup.rotation.x = 0.22;
+        this.bodyGroup.rotation.z = Math.sin(this.walkPhase) * 0.095;
+      } else if (heavyLoad) {
+        this.bodyGroup.rotation.x = -Math.min(0.16, 0.05 + carryCount * 0.018);
+        this.bodyGroup.rotation.z = Math.sin(this.walkPhase) * 0.115;
+      } else {
+        this.bodyGroup.rotation.x = Math.min(0.12, speed * 0.01);
+        this.bodyGroup.rotation.z = Math.sin(this.walkPhase) * 0.055;
+      }
     } else {
       const damp = Math.min(1, dt * 10);
       this.leftLeg.rotation.x *= 1 - damp;
       this.rightLeg.rotation.x *= 1 - damp;
-      const targetArm = isCarrying ? -1.14 : 0;
+      const targetArm = isCarrying ? -1.16 : 0;
       this.leftArm.rotation.x += (targetArm - this.leftArm.rotation.x) * damp;
       this.rightArm.rotation.x += (targetArm - this.rightArm.rotation.x) * damp;
       this.bodyGroup.position.y *= 1 - damp;
-      this.bodyGroup.scale.set(1, 1, 1);
       this.bodyGroup.rotation.z *= 1 - damp;
+
+      if (this.moodPose === 'mega_rage') {
+        // Stage 3 full-steam cartoon meltdown: frantic wobble, huge pulsing head, flailing arms & stomps!
+        const shake = Math.sin(this.idleTime * 46);
+        this.bodyGroup.rotation.z = shake * 0.18;
+        this.bodyGroup.rotation.x = 0.12 + Math.sin(this.idleTime * 23) * 0.06;
+        this.bodyGroup.position.y = Math.abs(Math.sin(this.idleTime * 21)) * 0.14;
+        this.leftLeg.rotation.x = Math.sin(this.idleTime * 28) * 0.45;
+        this.rightLeg.rotation.x = -Math.sin(this.idleTime * 28) * 0.45;
+        this.leftArm.rotation.x = -2.1 + Math.sin(this.idleTime * 32) * 0.65;
+        this.rightArm.rotation.x = -2.1 - Math.sin(this.idleTime * 32) * 0.65;
+        this.head.scale.setScalar(1.16 + Math.abs(shake) * 0.1);
+        this.bodyGroup.scale.set(1.08, 0.92, 1.08);
+      } else if (this.moodPose === 'rage_shake') {
+        // Stage 2 heated shopper: foot-stomp, side-to-side rage tremble & swelling head!
+        const shake = Math.sin(this.idleTime * 34);
+        this.bodyGroup.rotation.z = shake * 0.11;
+        this.bodyGroup.rotation.x = 0.08;
+        this.bodyGroup.position.y = Math.abs(Math.sin(this.idleTime * 15)) * 0.075;
+        this.rightLeg.rotation.x = Math.sin(this.idleTime * 22) * 0.34;
+        this.head.scale.setScalar(1.08 + Math.abs(shake) * 0.055);
+        this.bodyGroup.scale.set(1.04, 0.96, 1.04);
+      } else if (this.moodPose === 'fidget_tap') {
+        // Stage 1 restless queue fidget: gentle toe tap & impatient glancing side-to-side!
+        this.bodyGroup.rotation.x = 0.02;
+        this.bodyGroup.rotation.z = Math.sin(this.idleTime * 4.5) * 0.04;
+        this.rightLeg.rotation.x = Math.max(0, Math.sin(this.idleTime * 12)) * 0.24;
+        this.head.rotation.y = Math.sin(this.idleTime * 3.1) * 0.32;
+        this.bodyGroup.scale.set(1, 1, 1);
+      } else if (this.moodPose === 'sleepy_nod') {
+        // Sleepy staff slouched forward, gently bobbing head off to dreamland!
+        const nod = Math.sin(this.idleTime * 2.1);
+        const breath = Math.sin(this.idleTime * 2.1);
+        this.bodyGroup.rotation.x = 0.16;
+        this.bodyGroup.rotation.z = Math.sin(this.idleTime * 1.1) * 0.04;
+        this.head.rotation.x = 0.24 + Math.max(0, nod) * 0.22;
+        this.leftArm.rotation.x = 0.12;
+        this.rightArm.rotation.x = 0.12;
+        this.bodyGroup.scale.set(1 + breath * 0.02, 1 - breath * 0.025, 1 + breath * 0.02);
+      } else {
+        // Alive subtle idle breathing + heavy-load lean even while standing
+        const breath = Math.sin(this.idleTime * 3.1);
+        this.bodyGroup.rotation.x = heavyLoad ? -0.09 : 0;
+        this.bodyGroup.scale.set(1 + breath * 0.016, 1 - breath * 0.016, 1 + breath * 0.016);
+      }
+    }
+
+    // 3. Apply one-shot comedy emote overlay on top!
+    this.applyEmoteOverlay(dt);
+  }
+
+  private applyEmoteOverlay(dt: number): void {
+    if (this.emoteTimer <= 0 || this.activeEmote === 'none') return;
+    this.emoteTimer = Math.max(0, this.emoteTimer - dt);
+    const u = 1 - this.emoteTimer / Math.max(0.01, this.emoteDuration);
+
+    if (this.activeEmote === 'happy_hop') {
+      const arc = Math.sin(u * Math.PI);
+      this.bodyGroup.position.y += arc * 0.56;
+      this.leftArm.rotation.x = -2.35 * arc;
+      this.rightArm.rotation.x = -2.35 * arc;
+      const stretch = 1 + arc * 0.14;
+      const squash = 1 / Math.sqrt(stretch);
+      this.bodyGroup.scale.set(squash, stretch, squash);
+    } else if (this.activeEmote === 'line_hop') {
+      // Springy impatient double-hop in queue!
+      const hop = Math.abs(Math.sin(u * Math.PI * 2));
+      this.bodyGroup.position.y += hop * 0.44;
+      this.leftArm.rotation.x = -1.75 * hop;
+      this.rightArm.rotation.x = -1.75 * hop;
+      this.bodyGroup.scale.set(1 - hop * 0.08, 1 + hop * 0.14, 1 - hop * 0.08);
+    } else if (this.activeEmote === 'peek_hop') {
+      // Comical tiptoe crane-stretch + side-to-side peeking over the shopper ahead!
+      const stretch = Math.sin(u * Math.PI);
+      this.bodyGroup.position.y += stretch * 0.34;
+      this.bodyGroup.rotation.z = Math.sin(u * Math.PI * 2) * 0.22;
+      this.head.rotation.y = Math.sin(u * Math.PI * 2) * 0.5;
+      this.bodyGroup.scale.set(1 - stretch * 0.12, 1 + stretch * 0.24, 1 - stretch * 0.12);
+    } else if (this.activeEmote === 'shimmy_dance') {
+      // Goofy celebratory shoulder/torso shimmy wiggle!
+      const w = Math.sin(u * Math.PI * 6);
+      const env = Math.sin(u * Math.PI);
+      this.bodyGroup.rotation.z = w * 0.22 * env;
+      this.bodyGroup.rotation.y = w * 0.28 * env;
+      this.bodyGroup.position.y += Math.abs(w) * 0.14 * env;
+      this.leftArm.rotation.x = -1.5 + w * 0.7;
+      this.rightArm.rotation.x = -1.5 - w * 0.7;
+    } else if (this.activeEmote === 'cart_wheelie') {
+      // Excited Rush Hour / shelf-grab cart wheelie tilt!
+      const arc = Math.sin(u * Math.PI);
+      this.cartWheelieTilt = arc * 0.38;
+      this.bodyGroup.rotation.x = -0.18 * arc;
+      this.bodyGroup.position.y += arc * 0.22;
+      this.leftArm.rotation.x = -1.55;
+      this.rightArm.rotation.x = -1.55;
+    } else if (this.activeEmote === 'victory_spin') {
+      // Ecstatic 360-degree post-checkout victory twirl!
+      const arc = Math.sin(u * Math.PI);
+      this.bodyGroup.position.y += arc * 0.52;
+      this.bodyGroup.rotation.y = u * Math.PI * 2;
+      this.leftArm.rotation.x = -2.5;
+      this.rightArm.rotation.x = -2.5;
+      this.bodyGroup.scale.set(1 - arc * 0.08, 1 + arc * 0.14, 1 - arc * 0.08);
+    } else if (this.activeEmote === 'victory_dance') {
+      // Playful post-checkout disco bounce dance!
+      const beat = Math.sin(u * Math.PI * 4);
+      this.bodyGroup.position.y += Math.abs(beat) * 0.34;
+      this.bodyGroup.rotation.z = beat * 0.24;
+      this.leftArm.rotation.x = beat > 0 ? -2.6 : -0.6;
+      this.rightArm.rotation.x = beat > 0 ? -0.6 : -2.6;
+      this.bodyGroup.scale.set(1 + Math.abs(beat) * 0.08, 1 - Math.abs(beat) * 0.06, 1 + Math.abs(beat) * 0.08);
+    } else if (this.activeEmote === 'victory_flip') {
+      const arc = Math.sin(u * Math.PI);
+      this.bodyGroup.position.y += arc * 1.15;
+      this.bodyGroup.rotation.x = u * Math.PI * 2;
+      this.leftArm.rotation.x = -2.6;
+      this.rightArm.rotation.x = -2.6;
+      const landSquash = u > 0.82 ? Math.sin(((u - 0.82) / 0.18) * Math.PI) * 0.2 : 0;
+      this.bodyGroup.scale.set(1 + landSquash, 1 - landSquash * 0.8, 1 + landSquash);
+    } else if (this.activeEmote === 'mop_spin') {
+      // Hilarious cartoon slip-spin + bubbly mop dance!
+      const arc = Math.abs(Math.sin(u * Math.PI * 2));
+      this.bodyGroup.position.y += arc * 0.36;
+      this.bodyGroup.rotation.y = u * Math.PI * 4;
+      this.bodyGroup.rotation.z = Math.sin(u * Math.PI * 4) * 0.22;
+      this.leftArm.rotation.x = -1.6 + Math.sin(u * Math.PI * 6) * 0.8;
+      this.rightArm.rotation.x = -1.6 - Math.sin(u * Math.PI * 6) * 0.8;
+      this.bodyGroup.scale.set(1.08, 0.94, 1.08);
+    } else if (this.activeEmote === 'startle_jump') {
+      const arc = Math.sin(u * Math.PI);
+      this.bodyGroup.position.y += arc * 0.72;
+      this.leftArm.rotation.x = -2.75 * arc;
+      this.rightArm.rotation.x = -2.75 * arc;
+      this.head.scale.setScalar(1 + arc * 0.18);
+      this.bodyGroup.scale.set(1 - arc * 0.1, 1 + arc * 0.18, 1 - arc * 0.1);
+    } else if (this.activeEmote === 'catch_pop') {
+      const pop = Math.sin(u * Math.PI) * 0.15;
+      this.bodyGroup.scale.set(1 + pop, 1 - pop * 0.65, 1 + pop);
+    }
+
+    if (this.emoteTimer <= 0) {
+      this.activeEmote = 'none';
     }
   }
 

@@ -406,38 +406,44 @@ export interface TutorialStepDef {
 export const TUTORIAL_STEPS: TutorialStepDef[] = [
   {
     step: 0,
-    title: 'Step 1/5: Follow the gold arrow to the Warehouse to grab Fresh Apples',
-    targetX: -12.6,
-    targetZ: -12.4,
-  },
-  {
-    step: 1,
-    title: 'Step 2/5: Carry apples to the Produce Island to restock the display',
+    title: 'Step 1/6: Walk onto the glowing $15 pad to build your Produce Stand!',
     targetX: -6.8,
     targetZ: 2.2,
   },
   {
+    step: 1,
+    title: 'Step 2/6: Step on the $20 Checkout pad to build Register #1 & open doors!',
+    targetX: 8.2,
+    targetZ: 4.4,
+  },
+  {
     step: 2,
-    title: 'Step 3/5: Stand on the East Drive-Thru or Checkout mat to serve a customer',
-    targetX: 10.8,
-    targetZ: 1.6,
+    title: 'Step 3/6: Grab Fresh Apples from your North Warehouse crate!',
+    targetX: -12.6,
+    targetZ: -12.4,
   },
   {
     step: 3,
-    title: 'Step 4/5: Walk near the green Cash Stack to magnetically vacuum your earnings',
-    targetX: 10.8,
-    targetZ: 3.6,
+    title: 'Step 4/6: Carry apples back to restock your Produce Stand!',
+    targetX: -6.8,
+    targetZ: 2.2,
   },
   {
     step: 4,
-    title: 'Step 5/5: Step onto the $75 Bakery Oven pad in the West Wing for a Starter Chest!',
-    targetX: -14.2,
-    targetZ: 2.0,
+    title: 'Step 5/6: Stand on the green Checkout mat to ring up your first shopper!',
+    targetX: 9.25,
+    targetZ: 4.6,
+  },
+  {
+    step: 5,
+    title: 'Step 6/6: Serve shoppers, collect $30 cash & build the Sparkling Soda aisle!',
+    targetX: -6.8,
+    targetZ: -2.6,
   },
 ];
 
 export const TUTORIAL_COMPLETE_STEP = TUTORIAL_STEPS.length;
-export const TUTORIAL_REWARD_CASH = 75;
+export const TUTORIAL_REWARD_CASH = 20;
 export const TUTORIAL_REWARD_XP = 40;
 
 const QUEST_TEMPLATES: {
@@ -450,43 +456,43 @@ const QUEST_TEMPLATES: {
   {
     title: (t) => `Sell ${t} Store Items`,
     metric: 'itemsSold',
-    baseTarget: 8,
-    rewardCash: 70,
+    baseTarget: 12,
+    rewardCash: 35,
     rewardXp: 30,
   },
   {
     title: (t) => `Serve ${t} Drive-Thru Cars`,
     metric: 'driveThruServed',
-    baseTarget: 3,
-    rewardCash: 85,
+    baseTarget: 4,
+    rewardCash: 55,
     rewardXp: 35,
   },
   {
     title: (t) => `Restock ${t} Shelf Units`,
     metric: 'shelvesRestocked',
-    baseTarget: 6,
-    rewardCash: 65,
+    baseTarget: 10,
+    rewardCash: 30,
     rewardXp: 25,
   },
   {
     title: (t) => `Craft ${t} Fresh Artisan Goods`,
     metric: 'artisanCrafted',
-    baseTarget: 4,
-    rewardCash: 95,
+    baseTarget: 6,
+    rewardCash: 60,
     rewardXp: 40,
   },
   {
     title: (t) => `Grab ${t} Delivery Rush Pallets`,
     metric: 'deliveryPallets',
-    baseTarget: 2,
-    rewardCash: 90,
+    baseTarget: 3,
+    rewardCash: 50,
     rewardXp: 35,
   },
   {
     title: (t) => `Tackle ${t} Shoplifter`,
     metric: 'thievesCaught',
     baseTarget: 1,
-    rewardCash: 110,
+    rewardCash: 65,
     rewardXp: 45,
   },
 ];

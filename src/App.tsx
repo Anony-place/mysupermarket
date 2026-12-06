@@ -1,12 +1,9 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { GameEngine } from './game/GameEngine';
 import {
-  DailyPerkId,
-  DepartmentId,
   HUDState,
   MarketZoneId,
   PetId,
-  PriceTier,
   SkinId,
   ThemeId,
   UpgradeKey,
@@ -17,16 +14,13 @@ import { TitleScreen } from './ui/TitleScreen';
 import { HUD } from './ui/HUD';
 import { ManagementModal, ManagementTab } from './ui/ManagementModal';
 import { PauseModal } from './ui/PauseModal';
-import { DaySummaryModal } from './ui/DaySummaryModal';
-import { PrizeWheelModal } from './ui/PrizeWheelModal';
 
 export function App() {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<GameEngine | null>(null);
   const [hud, setHud] = useState<HUDState | null>(null);
   const [officeOpen, setOfficeOpen] = useState(false);
-  const [officeTab, setOfficeTab] = useState<ManagementTab>('inventory');
-  const [prizeWheelOpen, setPrizeWheelOpen] = useState(false);
+  const [officeTab, setOfficeTab] = useState<ManagementTab>('plots');
 
   useEffect(() => {
     const el = containerRef.current;
@@ -40,10 +34,6 @@ export function App() {
       onBoothTriggered: (tab) => {
         setOfficeTab(tab);
         setOfficeOpen(true);
-      },
-      onPrizeWheelTriggered: () => {
-        setOfficeOpen(false);
-        setPrizeWheelOpen(true);
       },
     });
     engineRef.current = engine;
@@ -60,13 +50,16 @@ export function App() {
     };
   }, []);
 
+  useEffect(() => {
+    engineRef.current?.setMenuOpen(officeOpen);
+  }, [officeOpen]);
+
   const handlePlay = useCallback(() => {
     engineRef.current?.startGame();
   }, []);
 
   const handleTogglePause = useCallback(() => {
     setOfficeOpen(false);
-    setPrizeWheelOpen(false);
     engineRef.current?.togglePause();
   }, []);
 
@@ -80,14 +73,6 @@ export function App() {
     engineRef.current?.setMusicEnabled(!hud.musicEnabled);
   }, [hud]);
 
-  const handleBuyCrate = useCallback((deptId: DepartmentId) => {
-    engineRef.current?.buyWholesaleCrate(deptId);
-  }, []);
-
-  const handleSetPriceTier = useCallback((deptId: DepartmentId, tier: PriceTier) => {
-    engineRef.current?.setDepartmentPriceTier(deptId, tier);
-  }, []);
-
   const handleBuyUpgrade = useCallback((key: UpgradeKey) => {
     engineRef.current?.buyUpgrade(key);
   }, []);
@@ -98,14 +83,6 @@ export function App() {
 
   const handleHireStaff = useCallback((zoneId: MarketZoneId) => {
     engineRef.current?.hireEmployeeFromOffice(zoneId);
-  }, []);
-
-  const handleClaimAchievement = useCallback((id: string) => {
-    engineRef.current?.claimAchievementById(id);
-  }, []);
-
-  const handleClaimQuest = useCallback((questId: string) => {
-    engineRef.current?.claimQuestById(questId);
   }, []);
 
   const handleTravelWorld = useCallback((worldId: WorldId) => {
@@ -128,10 +105,6 @@ export function App() {
     engineRef.current?.skipTutorial();
   }, []);
 
-  const handleSelectDailyPerk = useCallback((perkId: DailyPerkId) => {
-    engineRef.current?.selectDailyPerk(perkId);
-  }, []);
-
   const handleGoToWing = useCallback((wing: WingId) => {
     engineRef.current?.goToWing(wing);
   }, []);
@@ -148,14 +121,21 @@ export function App() {
     engineRef.current?.toggleScooter();
   }, []);
 
-  const handleSpinPrizeWheel = useCallback(() => {
-    return engineRef.current?.spinPrizeWheel() ?? null;
+  const handleClaimRandomOffer = useCallback(() => {
+    engineRef.current?.claimRandomOffer();
+  }, []);
+
+  const handleDismissRandomOffer = useCallback(() => {
+    engineRef.current?.dismissRandomOffer();
   }, []);
 
   const handleReset = useCallback(() => {
     setOfficeOpen(false);
-    setPrizeWheelOpen(false);
     engineRef.current?.resetStoreProgress();
+  }, []);
+
+  const handleWatchRewardedBoost = useCallback((kind: 'rush_2x' | 'mega_cash') => {
+    void engineRef.current?.triggerRewardedBoost(kind);
   }, []);
 
   return (
@@ -168,7 +148,6 @@ export function App() {
         <HUD
           hud={hud}
           onOpenOfficeTab={(tab) => {
-            setPrizeWheelOpen(false);
             setOfficeTab(tab);
             setOfficeOpen(true);
           }}
@@ -177,13 +156,10 @@ export function App() {
           onGoToWing={handleGoToWing}
           onWarpNextExpansion={handleWarpNextExpansion}
           onSkipTutorial={handleSkipTutorial}
-          onClaimQuest={handleClaimQuest}
-          onOpenPrizeWheel={() => {
-            setOfficeOpen(false);
-            setPrizeWheelOpen(true);
-          }}
           onTriggerDash={handleTriggerDash}
           onToggleScooter={handleToggleScooter}
+          onClaimRandomOffer={handleClaimRandomOffer}
+          onDismissRandomOffer={handleDismissRandomOffer}
         />
       )}
 
@@ -192,35 +168,15 @@ export function App() {
           hud={hud}
           initialTab={officeTab}
           onClose={() => setOfficeOpen(false)}
-          onBuyCrate={handleBuyCrate}
-          onSetPriceTier={handleSetPriceTier}
           onBuyUpgrade={handleBuyUpgrade}
           onBuyExpansionPlot={handleBuyExpansionPlot}
           onGoToWing={handleGoToWing}
           onHireStaff={handleHireStaff}
-          onClaimAchievement={handleClaimAchievement}
-          onClaimQuest={handleClaimQuest}
           onTravelWorld={handleTravelWorld}
           onBuyOrEquipSkin={handleBuyOrEquipSkin}
           onBuyOrEquipPet={handleBuyOrEquipPet}
           onBuyOrEquipTheme={handleBuyOrEquipTheme}
-        />
-      )}
-
-      {hud && prizeWheelOpen && hud.phase === 'playing' && (
-        <PrizeWheelModal
-          ready={hud.prizeWheelReady}
-          cooldownSec={hud.prizeWheelCooldownSec}
-          worldMultiplier={hud.activeWorldMultiplier}
-          onSpin={handleSpinPrizeWheel}
-          onClose={() => setPrizeWheelOpen(false)}
-        />
-      )}
-
-      {hud && hud.phase === 'day_summary' && hud.daySummary && (
-        <DaySummaryModal
-          report={hud.daySummary}
-          onSelectPerk={handleSelectDailyPerk}
+          onWatchRewardedBoost={handleWatchRewardedBoost}
         />
       )}
 

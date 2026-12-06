@@ -9,6 +9,7 @@ export class SoundEngine {
   private musicEnabled = true;
   private musicTimer: number | null = null;
   private stepIndex = 0;
+  private emoteLastPlayedMs: Record<string, number> = {};
 
   public unlock(): void {
     if (!this.ctx) {
@@ -145,6 +146,61 @@ export class SoundEngine {
 
   public playError(): void {
     this.playTone(210, 0.14, 'sawtooth', 0.04, 0, 155);
+  }
+
+  private canPlayEmoteCue(cue: string, cooldownMs: number): boolean {
+    const now = performance.now();
+    const prev = this.emoteLastPlayedMs[cue] ?? 0;
+    if (now - prev < cooldownMs) return false;
+    this.emoteLastPlayedMs[cue] = now;
+    return true;
+  }
+
+  /** Subtle cartoon spring boing for line hops & cart wheelies (anti-spam gated). */
+  public playEmoteBoing(): void {
+    if (!this.canPlayEmoteCue('boing', 950)) return;
+    this.playTone(280, 0.13, 'sine', 0.042, 0, 560);
+    this.playTone(540, 0.09, 'triangle', 0.028, 0.08, 420);
+  }
+
+  /** Playful rising arpeggio twirl for checkout victory spins & backflips. */
+  public playEmoteSpin(): void {
+    if (!this.canPlayEmoteCue('spin', 900)) return;
+    this.playTone(523.25, 0.08, 'triangle', 0.048, 0, 659.25);
+    this.playTone(698.46, 0.09, 'sine', 0.045, 0.06, 1046.5);
+  }
+
+  /** Crisp bubble pop for excited shelf-grab shimmies. */
+  public playEmotePop(): void {
+    if (!this.canPlayEmoteCue('pop', 850)) return;
+    this.playTone(420, 0.065, 'sine', 0.04, 0, 760);
+  }
+
+  /** Comical soft steam-kettle puff for escalating shopper rage. */
+  public playEmoteSteam(): void {
+    if (!this.canPlayEmoteCue('steam', 1500)) return;
+    this.playTone(290, 0.11, 'sawtooth', 0.025, 0, 175);
+    this.playTone(360, 0.09, 'triangle', 0.022, 0.07, 210);
+  }
+
+  /** Crisp bag-scoop pop when grabbing floor litter into a trash bag stack. */
+  public playLitterScoop(): void {
+    this.playTone(390, 0.075, 'sine', 0.055, 0, 620);
+  }
+
+  /** Satisfying lid-thunk & whoosh when dumping unwanted crates or trash bags into a Trash Bin. */
+  public playTrashDump(isTipReward = false): void {
+    this.playTone(260, 0.09, 'triangle', 0.065, 0, 145);
+    if (isTipReward) {
+      this.playTone(698.46, 0.09, 'sine', 0.055, 0.05, 1046.5);
+    }
+  }
+
+  /** Gentle retail 2-note entrance chime when automatic sliding glass doors glide open (anti-spam gated). */
+  public playDoorChime(): void {
+    if (!this.canPlayEmoteCue('door_chime', 2400)) return;
+    this.playTone(880, 0.11, 'sine', 0.028, 0);
+    this.playTone(659.25, 0.16, 'sine', 0.024, 0.1);
   }
 
   private syncMusicLoop(): void {

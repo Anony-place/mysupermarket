@@ -1,4 +1,4 @@
-export type GamePhase = 'loading' | 'title' | 'playing' | 'paused' | 'day_summary';
+export type GamePhase = 'loading' | 'title' | 'playing' | 'paused';
 
 export type DepartmentId =
   | 'grocery'
@@ -84,6 +84,7 @@ export type MarketZoneId =
   | 'drivethru_lane2'
   | 'warehouse_autoloader'
   | 'plaza_fountain_vip'
+  | 'checkout_1'
   | 'checkout_2'
   | 'checkout_3'
   | 'checkout_4'
@@ -134,7 +135,38 @@ export interface ExpansionPlotDef {
   z: number;
 }
 
-export type BoosterType = 'turbo_speed' | 'cash_magnet' | 'fever_2x' | 'mega_restock';
+export type BoosterType =
+  | 'turbo_speed'
+  | 'cash_magnet'
+  | 'fever_2x'
+  | 'mega_restock'
+  | 'mega_carry';
+
+export type RandomOfferKind =
+  | 'upgrade_discount'
+  | 'temp_speed'
+  | 'temp_carry'
+  | 'temp_magnet'
+  | 'temp_fever'
+  | 'free_stock_drop'
+  | 'investor_briefcase';
+
+export interface RandomOfferState {
+  id: number;
+  kind: RandomOfferKind;
+  title: string;
+  subtitle: string;
+  badgeLabel: string;
+  cost: number;
+  originalCost?: number;
+  upgradeKey?: UpgradeKey;
+  rewardCash?: number;
+  accentHex: string;
+  remainingSec: number;
+  maxSec: number;
+  x: number;
+  z: number;
+}
 
 export type WorldId = 'suburbs' | 'beach' | 'skyline';
 
@@ -345,6 +377,7 @@ export interface SaveState {
   itemsSold: number;
   shelvesRestocked: number;
   spillsCleaned: number;
+  trashCleaned: number;
   artisanCrafted: number;
   driveThruServed: number;
   thievesCaught: number;
@@ -364,6 +397,8 @@ export interface SaveState {
   padProgress: Partial<Record<MarketZoneId, number>>;
   upgrades: Record<UpgradeKey, number>;
   claimedAchievements: string[];
+  claimedStageMilestones: number[];
+  claimedStarMilestones: number[];
   // Commercial Portal Expansion State (v4)
   activeWorldId: WorldId;
   unlockedWorlds: WorldId[];
@@ -469,6 +504,16 @@ export interface NextExpansionHint {
   affordable: boolean;
 }
 
+export interface StoreStageInfo {
+  stageNumber: number;
+  title: string;
+  nextTitle: string | null;
+  currentCount: number;
+  nextTarget: number;
+  progressPct: number;
+  accentHex: string;
+}
+
 export interface MiniMapSnapshot {
   playerX: number;
   playerZ: number;
@@ -532,7 +577,9 @@ export interface HUDState {
   itemsSold: number;
   shelvesRestocked: number;
   spillsCleaned: number;
+  trashCleaned: number;
   carryingCount: number;
+  carryingTrashCount: number;
   carryingCapacity: number;
   carryingTypes: DepartmentId[];
   unlockedZones: MarketZoneId[];
@@ -584,6 +631,13 @@ export interface HUDState {
   nextExpansion: NextExpansionHint | null;
   expandedWingCount: number;
   totalExpandableWings: number;
+  storeStage: StoreStageInfo;
+  isOnboardingMode: boolean;
+  activeRandomOffer: RandomOfferState | null;
+  rushHourActiveSec: number;
+  rushHourMaxSec: number;
+  rushHourCooldownSec: number;
+  warehouseRefillProgressPct: number;
 }
 
 export interface ColliderBox {

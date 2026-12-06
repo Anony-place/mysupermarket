@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ComicIconType } from '../systems/shopperEmotes';
 
 interface Particle {
   mesh: THREE.Mesh;
@@ -20,6 +21,8 @@ interface FloatingLabel {
   maxLife: number;
   baseScaleX: number;
   baseScaleY: number;
+  sharedTexture?: boolean;
+  swayPhase?: number;
 }
 
 interface FlyingArc {
@@ -27,6 +30,8 @@ interface FlyingArc {
   from: THREE.Vector3;
   to: THREE.Vector3;
   peakHeight: number;
+  sideOffsetX: number;
+  sideOffsetZ: number;
   t: number;
   duration: number;
   spin: number;
@@ -37,6 +42,8 @@ const confettiGeo = new THREE.PlaneGeometry(0.2, 0.11);
 const arcBoxGeo = new THREE.BoxGeometry(0.34, 0.26, 0.26);
 const billGeo = new THREE.BoxGeometry(0.46, 0.12, 0.26);
 const steamGeo = new THREE.SphereGeometry(0.24, 8, 6);
+const dustPuffGeo = new THREE.SphereGeometry(0.15, 7, 5);
+const windStreakGeo = new THREE.BoxGeometry(0.075, 0.055, 0.78);
 
 const CONFETTI_COLORS = [0xf43f5e, 0xfbbf24, 0x22c55e, 0x38bdf8, 0xa855f7, 0xf97316];
 
@@ -45,9 +52,143 @@ export class VFXManager {
   private readonly particles: Particle[] = [];
   private readonly labels: FloatingLabel[] = [];
   private readonly arcs: FlyingArc[] = [];
+  private readonly comicIconTextures = new Map<ComicIconType, THREE.CanvasTexture>();
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
+  }
+
+  private getComicIconTexture(type: ComicIconType): THREE.CanvasTexture {
+    const existing = this.comicIconTextures.get(type);
+    if (existing) return existing;
+
+    const canvas = document.createElement('canvas');
+    canvas.width = 128;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d')!;
+    ctx.clearRect(0, 0, 128, 128);
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+
+    if (type === 'heart') {
+      ctx.beginPath();
+      ctx.moveTo(64, 102);
+      ctx.bezierCurveTo(20, 74, 16, 36, 40, 26);
+      ctx.bezierCurveTo(54, 20, 64, 34, 64, 42);
+      ctx.bezierCurveTo(64, 34, 74, 20, 88, 26);
+      ctx.bezierCurveTo(112, 36, 108, 74, 64, 102);
+      ctx.closePath();
+      ctx.fillStyle = '#fb7185';
+      ctx.fill();
+      ctx.lineWidth = 9;
+      ctx.strokeStyle = '#0f172a';
+      ctx.stroke();
+      ctx.fillStyle = '#fff1f2';
+      ctx.beginPath();
+      ctx.arc(43, 44, 7, 0, Math.PI * 2);
+      ctx.fill();
+    } else if (type === 'star') {
+      ctx.beginPath();
+      for (let i = 0; i < 10; i++) {
+        const r = i % 2 === 0 ? 48 : 22;
+        const a = (i * Math.PI) / 5 - Math.PI / 2;
+        const px = 64 + Math.cos(a) * r;
+        const py = 64 + Math.sin(a) * r;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fillStyle = '#facc15';
+      ctx.fill();
+      ctx.lineWidth = 9;
+      ctx.strokeStyle = '#0f172a';
+      ctx.stroke();
+    } else if (type === 'anger_vein') {
+      // Classic cartoon 4-corner comic rage vein!
+      const drawCorner = (sx: number, sy: number) => {
+        ctx.beginPath();
+        ctx.moveTo(64 + sx * 12, 64 + sy * 44);
+        ctx.quadraticCurveTo(64 + sx * 14, 64 + sy * 14, 64 + sx * 44, 64 + sy * 12);
+        ctx.stroke();
+      };
+      ctx.lineWidth = 22;
+      ctx.strokeStyle = '#0f172a';
+      drawCorner(-1, -1);
+      drawCorner(1, -1);
+      drawCorner(-1, 1);
+      drawCorner(1, 1);
+      ctx.lineWidth = 12;
+      ctx.strokeStyle = '#ef4444';
+      drawCorner(-1, -1);
+      drawCorner(1, -1);
+      drawCorner(-1, 1);
+      drawCorner(1, 1);
+    } else if (type === 'sweat') {
+      ctx.beginPath();
+      ctx.moveTo(64, 18);
+      ctx.bezierCurveTo(96, 56, 98, 96, 64, 108);
+      ctx.bezierCurveTo(30, 96, 32, 56, 64, 18);
+      ctx.closePath();
+      ctx.fillStyle = '#38bdf8';
+      ctx.fill();
+      ctx.lineWidth = 9;
+      ctx.strokeStyle = '#0f172a';
+      ctx.stroke();
+      ctx.fillStyle = '#e0f2fe';
+      ctx.beginPath();
+      ctx.ellipse(52, 72, 7, 14, -0.25, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      // music_note
+      ctx.strokeStyle = '#0f172a';
+      ctx.fillStyle = '#38bdf8';
+      ctx.lineWidth = 10;
+      ctx.beginPath();
+      ctx.moveTo(48, 86);
+      ctx.lineTo(48, 30);
+      ctx.lineTo(96, 20);
+      ctx.lineTo(96, 74);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.ellipse(38, 88, 16, 12, -0.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.ellipse(86, 78, 16, 12, -0.3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    this.comicIconTextures.set(type, tex);
+    return tex;
+  }
+
+  /**
+   * Spawns a pre-cached bouncy comic emote icon (heart, star, anger_vein, sweat, music_note)!
+   */
+  public spawnComicIcon(x: number, y: number, z: number, type: ComicIconType): void {
+    if (this.labels.length > 38) return;
+    const tex = this.getComicIconTexture(type);
+    const mat = new THREE.SpriteMaterial({ map: tex, transparent: true, depthTest: false });
+    const sprite = new THREE.Sprite(mat);
+    sprite.position.set(x + (Math.random() - 0.5) * 0.45, y, z + (Math.random() - 0.5) * 0.3);
+    const baseScale = type === 'anger_vein' ? 0.84 : 0.76;
+    sprite.scale.set(baseScale * 0.4, baseScale * 0.4, 1);
+    sprite.renderOrder = 36;
+    this.scene.add(sprite);
+
+    this.labels.push({
+      sprite,
+      vy: type === 'anger_vein' ? 0.95 : 1.45,
+      life: 0.95,
+      maxLife: 0.95,
+      baseScaleX: baseScale,
+      baseScaleY: baseScale,
+      sharedTexture: true,
+      swayPhase: Math.random() * Math.PI * 2,
+    });
   }
 
   /**
@@ -75,19 +216,24 @@ export class VFXManager {
     this.scene.add(mesh);
 
     const dist = Math.hypot(toX - fromX, toZ - fromZ);
+    const dirX = dist > 0.01 ? (toX - fromX) / dist : 1;
+    const dirZ = dist > 0.01 ? (toZ - fromZ) / dist : 0;
+    const sway = (Math.random() - 0.5) * Math.min(1.6, 0.55 + dist * 0.22);
     this.arcs.push({
       mesh,
       from: new THREE.Vector3(fromX, fromY, fromZ),
       to: new THREE.Vector3(toX, toY, toZ),
-      peakHeight: Math.min(3.4, 1.3 + dist * 0.28),
+      peakHeight: Math.min(3.5, 1.35 + dist * 0.3),
+      sideOffsetX: -dirZ * sway,
+      sideOffsetZ: dirX * sway,
       t: 0,
       duration,
-      spin: 9.5,
+      spin: 10.5,
     });
   }
 
   /**
-   * Magnetic green 3D cash bundle vacuuming straight into the player!
+   * Magnetic green 3D cash bundle vacuuming in a curved fountain arc!
    */
   public spawnFlyingCashArc(
     fromX: number,
@@ -97,25 +243,31 @@ export class VFXManager {
     toY: number,
     toZ: number,
   ): void {
-    if (this.arcs.length > 50) return;
+    if (this.arcs.length > 56) return;
     const mat = new THREE.MeshStandardMaterial({
       color: 0x22c55e,
       emissive: 0x16a34a,
-      emissiveIntensity: 0.45,
+      emissiveIntensity: 0.48,
       roughness: 0.28,
     });
     const mesh = new THREE.Mesh(billGeo, mat);
     mesh.position.set(fromX, fromY, fromZ);
     this.scene.add(mesh);
 
+    const dist = Math.hypot(toX - fromX, toZ - fromZ);
+    const dirX = dist > 0.01 ? (toX - fromX) / dist : 1;
+    const dirZ = dist > 0.01 ? (toZ - fromZ) / dist : 0;
+    const sway = (Math.random() - 0.5) * Math.min(2.0, 0.8 + dist * 0.28);
     this.arcs.push({
       mesh,
       from: new THREE.Vector3(fromX, fromY, fromZ),
       to: new THREE.Vector3(toX, toY, toZ),
-      peakHeight: 1.5,
+      peakHeight: Math.min(2.6, 1.35 + dist * 0.22),
+      sideOffsetX: -dirZ * sway,
+      sideOffsetZ: dirX * sway,
       t: 0,
-      duration: 0.26,
-      spin: 12,
+      duration: 0.26 + Math.random() * 0.08,
+      spin: 13.5,
     });
   }
 
@@ -143,6 +295,112 @@ export class VFXManager {
       gravity: -0.4,
       spinX: 1,
       spinY: 1,
+    });
+  }
+
+  /**
+   * Soft cream footstep dust puffs synced to player running stride & sharp turns!
+   */
+  public spawnFootstepDust(x: number, z: number, count = 1, colorHex = 0xfef3c7): void {
+    for (let i = 0; i < count; i++) {
+      if (this.particles.length > 145) break;
+      const mat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.62,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(dustPuffGeo, mat);
+      mesh.position.set(
+        x + (Math.random() - 0.5) * 0.28,
+        0.12 + Math.random() * 0.06,
+        z + (Math.random() - 0.5) * 0.28,
+      );
+      this.scene.add(mesh);
+      this.particles.push({
+        mesh,
+        vx: (Math.random() - 0.5) * 1.15,
+        vy: 0.55 + Math.random() * 0.45,
+        vz: (Math.random() - 0.5) * 1.15,
+        life: 0.34 + Math.random() * 0.12,
+        maxLife: 0.46,
+        gravity: 0.4,
+        spinX: 2.2,
+        spinY: 2.2,
+      });
+    }
+  }
+
+  /**
+   * Sleek oriented wind-streak speed ribbon trailing behind player during Turbo Dash & Rush Hour!
+   */
+  public spawnDashWindTrail(
+    x: number,
+    y: number,
+    z: number,
+    dirX: number,
+    dirZ: number,
+    colorHex = 0xe0f2fe,
+  ): void {
+    if (this.particles.length > 155) return;
+    const mat = new THREE.MeshBasicMaterial({
+      color: colorHex,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(windStreakGeo, mat);
+    const len = Math.hypot(dirX, dirZ) || 1;
+    const nx = dirX / len;
+    const nz = dirZ / len;
+    const perpX = -nz;
+    const perpZ = nx;
+    const side = (Math.random() - 0.5) * 0.78;
+    mesh.position.set(
+      x - nx * 0.55 + perpX * side,
+      y + 0.35 + Math.random() * 0.75,
+      z - nz * 0.55 + perpZ * side,
+    );
+    mesh.rotation.y = Math.atan2(nx, nz);
+    this.scene.add(mesh);
+    this.particles.push({
+      mesh,
+      vx: -nx * 2.4,
+      vy: 0.15,
+      vz: -nz * 2.4,
+      life: 0.24,
+      maxLife: 0.24,
+      gravity: 0,
+      spinX: 0,
+      spinY: 0,
+    });
+  }
+
+  /**
+   * Tiny rising lime stink wisp above dropped floor litter so it's playful & easy to spot.
+   */
+  public spawnStinkWisp(x: number, z: number): void {
+    if (this.particles.length > 130) return;
+    const mat = new THREE.MeshBasicMaterial({
+      color: 0xa3e635,
+      transparent: true,
+      opacity: 0.52,
+      depthWrite: false,
+    });
+    const mesh = new THREE.Mesh(dustPuffGeo, mat);
+    mesh.scale.setScalar(0.65);
+    mesh.position.set(x + (Math.random() - 0.5) * 0.22, 0.28, z + (Math.random() - 0.5) * 0.22);
+    this.scene.add(mesh);
+    this.particles.push({
+      mesh,
+      vx: (Math.random() - 0.5) * 0.25,
+      vy: 0.95 + Math.random() * 0.35,
+      vz: (Math.random() - 0.5) * 0.25,
+      life: 0.65,
+      maxLife: 0.65,
+      gravity: -0.2,
+      spinX: 1.5,
+      spinY: 2.0,
     });
   }
 
@@ -274,14 +532,15 @@ export class VFXManager {
         continue;
       }
       const u = a.t;
-      const x = a.from.x + (a.to.x - a.from.x) * u;
-      const z = a.from.z + (a.to.z - a.from.z) * u;
+      const arch = Math.sin(u * Math.PI);
+      const x = a.from.x + (a.to.x - a.from.x) * u + a.sideOffsetX * arch;
+      const z = a.from.z + (a.to.z - a.from.z) * u + a.sideOffsetZ * arch;
       const baseY = a.from.y + (a.to.y - a.from.y) * u;
-      const arcOffset = Math.sin(u * Math.PI) * a.peakHeight;
+      const arcOffset = arch * a.peakHeight;
       a.mesh.position.set(x, baseY + arcOffset, z);
       a.mesh.rotation.y += dt * a.spin;
       a.mesh.rotation.x += dt * a.spin * 0.6;
-      const s = 0.88 + Math.sin(u * Math.PI) * 0.42;
+      const s = 0.85 + arch * 0.48;
       a.mesh.scale.setScalar(s);
     }
 
@@ -314,15 +573,20 @@ export class VFXManager {
       l.life -= dt;
       if (l.life <= 0) {
         this.scene.remove(l.sprite);
-        l.sprite.material.map?.dispose();
+        if (!l.sharedTexture) {
+          l.sprite.material.map?.dispose();
+        }
         l.sprite.material.dispose();
         this.labels.splice(i, 1);
         continue;
       }
       const age = l.maxLife - l.life;
-      const pop = age < 0.16 ? 0.55 + (age / 0.16) * 0.62 : Math.max(1, 1.17 - (age - 0.16) * 0.7);
+      const pop = age < 0.16 ? 0.55 + (age / 0.16) * 0.65 : Math.max(1, 1.2 - (age - 0.16) * 0.72);
       l.sprite.scale.set(l.baseScaleX * pop, l.baseScaleY * pop, 1);
       l.sprite.position.y += l.vy * dt;
+      if (l.swayPhase !== undefined) {
+        l.sprite.position.x += Math.sin(age * 9 + l.swayPhase) * dt * 0.55;
+      }
       l.sprite.material.opacity = Math.min(1, (l.life / l.maxLife) * 1.5);
     }
   }

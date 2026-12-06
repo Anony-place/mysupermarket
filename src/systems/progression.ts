@@ -160,24 +160,28 @@ export function claimAchievement(
   return { claimed: res.claimed, cash: res.cashReward, xp: res.xpReward };
 }
 
-export function getCurrentObjective(save: SaveState, hasActiveThief: boolean): string {
-  if (hasActiveThief) {
-    return 'Shoplifter inside! Sprint into the striped bandit to tackle for a bounty!';
+export function getCurrentObjective(save: SaveState, _hasActiveThief = false): string {
+  void _hasActiveThief;
+  if (!save.unlockedZones.includes('dept_grocery')) {
+    return 'Step onto the glowing $15 pad to build your first Produce Stand!';
   }
-  if (!save.unlockedZones.includes('station_bakery')) {
-    return 'Walk to the West Wing Bakery Oven pad ($75) or serve Drive-Thru cars on the East wall!';
+  if (!save.unlockedZones.includes('checkout_1')) {
+    return 'Build Checkout Register #1 ($20) to open your doors and welcome shoppers!';
+  }
+  if (!save.unlockedZones.includes('dept_beverages')) {
+    return 'Serve shoppers, collect cash, and build the $30 Sparkling Soda Aisle!';
+  }
+  if (!save.unlockedZones.includes('expand_bakery')) {
+    return 'Expand into the Bakery Wing to unlock fresh ovens and higher profits!';
+  }
+  if (!save.unlockedZones.includes('drive_thru')) {
+    return 'Open the Express Drive-Thru for non-stop car orders!';
   }
   if (!save.unlockedZones.includes('staff_cashier')) {
-    return 'Hire an Express Cashier ($90) so checkout lanes scan automatically!';
+    return 'Hire a Cashier so checkout lanes run automatically!';
   }
-  if (!save.unlockedZones.includes('station_juice')) {
-    return 'Unlock the Neon Juice Press ($125) in the West Wing for fresh $44 Smoothies!';
+  if (!save.unlockedZones.includes('expand_coldstorage')) {
+    return 'Unlock the Cold Storage Wing in the North-West for +15% chilled profits!';
   }
-  if (!save.unlockedZones.includes('station_cafe')) {
-    return 'Open the South Outdoor Plaza Espresso Cafe ($150) near the Red Carpet!';
-  }
-  if ((save.upgrades.storeRemodel ?? 0) === 0) {
-    return 'Step on the UPGRADES mat or open Office to buy Flagship Store Remodel (+18% prices)!';
-  }
-  return 'Expand all 5 wings, hire your 5-role crew, and reach a 5.0-Star Hypermarket Empire!';
+  return 'Expand all 7 adjacent plots, grow your crew, and reach a 5.0-Star Empire!';
 }

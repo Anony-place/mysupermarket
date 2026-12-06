@@ -19,6 +19,7 @@ import {
   getRetailPrice,
   getShelfCapacity,
   getShelfStockStatus,
+  getStoreStageInfo,
   getThiefBounty,
   getUnitProfitMargin,
   normalizeStoreCoord,
@@ -28,6 +29,8 @@ import {
   unlockWorldLocation,
 } from './marketEconomy';
 import {
+  TUTORIAL_COMPLETE_STEP,
+  TUTORIAL_STEPS,
   claimDailyQuestChest,
   getPerkDef,
   getPetBuffs,
@@ -38,19 +41,40 @@ import {
 } from './commercialContent';
 import { buildMarketPath, resolveCircleAABB } from './navigation';
 import { claimAchievementReward, evaluateAchievements } from './progression';
+import {
+  applyRandomOfferClaim,
+  generateRandomOffer,
+  getRandomOfferCooldownSec,
+} from './randomOffers';
 
-test('initial commercial v4 save starts with Produce, Beverages, Snacks, Drive-Thru, 3 quests, and tutorial step 0', () => {
+test('initial Zero-to-Hero v7 save starts with empty shop ([]), $35 seed cash, 6-step tutorial, and Stage 1 Empty Shop', () => {
   const save = createInitialSaveState();
-  assert.ok(save.cash >= 140);
-  assert.deepEqual(save.unlockedZones, ['dept_grocery', 'dept_beverages', 'dept_snacks', 'drive_thru']);
-  assert.ok(save.shelfStock.grocery >= 7 && save.shelfStock.grocery < 10);
-  assert.ok(save.shelfStock.beverages >= 10);
-  assert.ok(save.shelfStock.snacks >= 8);
+  assert.equal(save.cash, 35);
+  assert.deepEqual(save.unlockedZones, []);
+  assert.equal(save.shelfStock.grocery, 2);
+  assert.equal(save.shelfStock.beverages, 0);
   assert.ok(save.warehouseStock.grocery >= 30);
   assert.equal(save.activeWorldId, 'suburbs');
   assert.deepEqual(save.unlockedWorlds, ['suburbs']);
   assert.equal(save.tutorialStep, 0);
+  assert.equal(TUTORIAL_STEPS.length, 6);
+  assert.equal(TUTORIAL_COMPLETE_STEP, 6);
   assert.equal(save.dailyQuests.length, 3);
+
+  const stage = getStoreStageInfo(save.unlockedZones);
+  assert.equal(stage.stageNumber, 1);
+  assert.equal(stage.title, 'EMPTY SHOP');
+  assert.equal(stage.nextTitle, 'MINI MART');
+
+  // Strictly 1 pad is available on Second 0: BUILD PRODUCE STAND ($15)
+  const availableAtZero = UNLOCK_PADS.filter(
+    (p) => !save.unlockedZones.includes(p.id) && (!p.prerequisite || save.unlockedZones.includes(p.prerequisite)),
+  );
+  assert.deepEqual(
+    availableAtZero.map((p) => p.id),
+    ['dept_grocery'],
+  );
+  assert.equal(availableAtZero[0].cost, 15);
 });
 
 test('pricing tiers, remodel tiers, world multipliers, and VIP Limo 3x scale retail prices accurately', () => {
@@ -68,7 +92,7 @@ test('pricing tiers, remodel tiers, world multipliers, and VIP Limo 3x scale ret
   assert.ok(skyline > beach * 1.9);
 
   const margin = getUnitProfitMargin('smoothie', 'standard', 1, 0, 'suburbs', 1.0);
-  assert.ok(margin.profitPerUnit > 30);
+  assert.ok(margin.profitPerUnit > 20);
   assert.ok(margin.marginPct > 70);
 });
 
@@ -144,6 +168,7 @@ test('Drive-Thru payouts scale with store level, remodel tier, and 2x Fever boos
 
 test('wholesale crate ordering deducts cash, adds warehouse stock, and routes artisan orders to raw stock', () => {
   const save = createInitialSaveState();
+  save.cash = 200;
   const startCash = save.cash;
   const startWh = save.warehouseStock.grocery;
   const res = orderWholesaleCrate(save, 'grocery');
@@ -166,6 +191,7 @@ test('shelf capacity upgrade increases shelf limits monotonically', () => {
 
 test('inventory alerts detect empty shelves and empty warehouse for unlocked departments', () => {
   const save = createInitialSaveState();
+  save.unlockedZones.push('dept_grocery', 'dept_beverages');
   save.shelfStock.grocery = 0;
   save.warehouseStock.beverages = 0;
   const alerts = computeInventoryAlerts(save);
@@ -228,7 +254,7 @@ test('multi-wing pathfinding routes cleanly through storefront, warehouse, and w
   assert.ok(Math.abs(pushed.x) >= 1 || Math.abs(pushed.z) >= 1);
 });
 
-test('sanitizeSaveState rejects corrupt values and upgrades legacy v3 saves cleanly to v4', () => {
+test('sanitizeSaveState rejects corrupt values and preserves valid empty zero-start saves', () => {
   const clean = sanitizeSaveState({
     cash: -999,
     unlockedZones: ['dept_grocery', 'invalid_zone'],
@@ -236,16 +262,19 @@ test('sanitizeSaveState rejects corrupt values and upgrades legacy v3 saves clea
     upgrades: { storeRemodel: 99 },
     activeWorldId: 'mars_invalid',
   });
-  assert.equal(clean.cash, 140);
-  assert.ok(clean.unlockedZones.includes('drive_thru'));
+  assert.equal(clean.cash, 35);
+  assert.deepEqual(clean.unlockedZones, ['dept_grocery']);
   assert.ok(!clean.unlockedZones.includes('invalid_zone' as never));
   assert.equal(clean.upgrades.storeRemodel, 2);
   assert.equal(clean.activeWorldId, 'suburbs');
   assert.equal(clean.dailyQuests.length, 3);
   assert.equal(clean.equippedSkin, 'classic');
+
+  const emptyClean = sanitizeSaveState({ unlockedZones: [] });
+  assert.deepEqual(emptyClean.unlockedZones, []);
 });
 
-test('live mini-map stock status, coordinate projection, and first-minute hook affordability', () => {
+test('live mini-map stock status, coordinate projection, and Zero-to-Hero opening affordability', () => {
   assert.equal(getShelfStockStatus(0, 10), 'empty');
   assert.equal(getShelfStockStatus(3, 10), 'low');
   assert.equal(getShelfStockStatus(8, 10), 'ok');
@@ -260,11 +289,12 @@ test('live mini-map stock status, coordinate projection, and first-minute hook a
   assert.equal(clamped.nx, 0.02);
   assert.equal(clamped.nz, 0.98);
 
+  // Starting $35 cash covers Step 1 ($15 Produce Stand) + Step 2 ($20 Checkout #1) with zero stall!
   const save = createInitialSaveState();
-  const bakeryPad = UNLOCK_PADS.find((p) => p.id === 'station_bakery');
-  const scooterPad = UNLOCK_PADS.find((p) => p.id === 'vehicle_scooter');
-  assert.ok(bakeryPad && bakeryPad.cost <= 60 && bakeryPad.cost < save.cash);
-  assert.ok(scooterPad && scooterPad.cost <= 100 && scooterPad.cost < save.cash);
+  const producePad = UNLOCK_PADS.find((p) => p.id === 'dept_grocery');
+  const checkoutPad = UNLOCK_PADS.find((p) => p.id === 'checkout_1');
+  assert.ok(producePad && checkoutPad);
+  assert.equal(producePad.cost + checkoutPad.cost, save.cash);
 });
 
 test('Mega-Mall 6th Wing departments, Electric Scooter, Turbo Dash, Hyper-Fever, and Prize Wheel work cleanly', () => {
@@ -280,8 +310,8 @@ test('Mega-Mall 6th Wing departments, Electric Scooter, Turbo Dash, Hyper-Fever,
   const footSpeed = getPlayerSpeed(0, false, 1.0, false, false);
   const scooterSpeed = getPlayerSpeed(0, false, 1.0, true, false);
   const dashSpeed = getPlayerSpeed(0, false, 1.0, false, true);
-  assert.ok(scooterSpeed > footSpeed * 1.45);
-  assert.ok(dashSpeed > footSpeed * 1.5);
+  assert.ok(scooterSpeed >= footSpeed * 1.24);
+  assert.ok(dashSpeed >= footSpeed * 1.3);
   assert.equal(getPlayerCarryCapacity(0, true), getPlayerCarryCapacity(0, false) + 4);
 
   // Hyper-Fever meter & trigger
@@ -302,10 +332,10 @@ test('Mega-Mall 6th Wing departments, Electric Scooter, Turbo Dash, Hyper-Fever,
   assert.ok(toFoodCourt.length >= 3);
 });
 
-test('10-Wing Physically Expanding Mega-Mall has 20 departments, 48 unlock pads, 7 wing deeds, 10 passive generators, and smart next-expansion hints', async () => {
+test('10-Wing Physically Expanding Mega-Mall has 20 departments, 53 unlock pads, 7 wing deeds, 10 passive generators, and smart A-to-Z hints', async () => {
   const eco = await import('./marketEconomy');
   assert.equal(eco.DEPARTMENT_DEFS.length, 20);
-  assert.equal(eco.UNLOCK_PADS.length, 48);
+  assert.equal(eco.UNLOCK_PADS.length, 53);
   assert.equal(eco.WING_EXPANSION_IDS.length, 7);
   assert.equal(eco.EXPANSION_PLOT_DEFS.length, 7);
   assert.equal(eco.PASSIVE_GENERATOR_DEFS.length, 10);
@@ -316,13 +346,39 @@ test('10-Wing Physically Expanding Mega-Mall has 20 departments, 48 unlock pads,
     assert.ok(deptIds.includes(id), `Expected new department ${id}`);
   }
 
-  // Initial next expansion hint prioritizes the affordable $45 Bakery Wing land deed!
+  // Second 0 next expansion hint is $15 Produce Stand -> then $20 Checkout #1 -> then $30 Soda -> then $45 Bakery Wing!
   const save = createInitialSaveState();
   const firstHint = eco.getNextExpansionHint(save);
   assert.ok(firstHint);
-  assert.equal(firstHint.id, 'expand_bakery');
+  assert.equal(firstHint.id, 'dept_grocery');
   assert.equal(firstHint.affordable, true);
-  assert.equal(firstHint.isWingExpansion, true);
+
+  save.unlockedZones.push('dept_grocery');
+  assert.equal(eco.getNextExpansionHint(save)?.id, 'checkout_1');
+
+  save.unlockedZones.push('checkout_1');
+  assert.equal(getStoreStageInfo(save.unlockedZones).title, 'MINI MART');
+  assert.equal(eco.getNextExpansionHint(save)?.id, 'dept_beverages');
+
+  save.unlockedZones.push('dept_beverages');
+  // After Grand Opening, strictly Snack Bar ($85) & Cashier #1 ($145) unlock — no instant wing rush!
+  const nextAfterGrandOpen = eco.getNextExpansionHint(save);
+  assert.ok(nextAfterGrandOpen);
+  assert.equal(nextAfterGrandOpen.id, 'dept_snacks');
+
+  save.unlockedZones.push('dept_snacks', 'dept_dairy');
+  save.cash = 600;
+  const wingHint = eco.getNextExpansionHint(save);
+  assert.ok(wingHint);
+  assert.equal(wingHint.id, 'expand_bakery');
+  assert.equal(wingHint.isWingExpansion, true);
+  assert.equal(wingHint.affordable, true);
+
+  // Empire Stage tracker scales smoothly through all 6 A-to-Z stages
+  assert.equal(getStoreStageInfo(eco.UNLOCK_PADS.slice(0, 6).map((p) => p.id)).title, 'CORNER MARKET');
+  assert.equal(getStoreStageInfo(eco.UNLOCK_PADS.slice(0, 14).map((p) => p.id)).title, 'SUPERMARKET');
+  assert.equal(getStoreStageInfo(eco.UNLOCK_PADS.slice(0, 28).map((p) => p.id)).title, 'MEGA PLAZA');
+  assert.equal(getStoreStageInfo(eco.UNLOCK_PADS.slice(0, 42).map((p) => p.id)).title, 'HYPER-MALL EMPIRE');
 
   // Gold Fountain VIP upgrade boosts prices by +20%
   const baseMult = getEffectivePriceMultiplier(save);
@@ -354,16 +410,26 @@ test('10-Wing Physically Expanding Mega-Mall has 20 departments, 48 unlock pads,
 test('Store Expansion mechanic unlocks Cold Storage & Electronics plots with earned cash, stacks wing profit bonuses, and routes cleanly', async () => {
   const eco = await import('./marketEconomy');
   const save = createInitialSaveState();
+  // Progress through starter Mini Mart & Bakery Wing before Cold Storage
+  save.unlockedZones.push(
+    'dept_grocery',
+    'checkout_1',
+    'dept_beverages',
+    'dept_snacks',
+    'dept_dairy',
+    'expand_bakery',
+  );
+  save.cash = 900;
 
   // Baseline plot multipliers are 1.0x
   assert.equal(eco.getDepartmentPlotMultiplier(save, 'dairy'), 1.0);
   assert.equal(eco.getDepartmentPlotMultiplier(save, 'electronics'), 1.0);
 
-  // Buying Cold Storage ($65) with earned cash succeeds immediately on Day 1
+  // Buying Cold Storage ($780) with earned cash succeeds once Bakery Wing is open
   const cashBefore = save.cash;
   const coldRes = eco.purchaseExpansionPlot(save, 'expand_coldstorage');
   assert.equal(coldRes.purchased, true);
-  assert.equal(save.cash, cashBefore - 65);
+  assert.equal(save.cash, cashBefore - 780);
   assert.ok(save.unlockedZones.includes('expand_coldstorage'));
   assert.ok(Math.abs(eco.getDepartmentPlotMultiplier(save, 'dairy') - 1.15) < 0.001);
   assert.ok(Math.abs(eco.getDepartmentPlotMultiplier(save, 'frozen') - 1.15) < 0.001);
@@ -373,13 +439,14 @@ test('Store Expansion mechanic unlocks Cold Storage & Electronics plots with ear
   assert.ok(Math.abs(eco.getDepartmentPlotMultiplier(save, 'gelato') - 1.265) < 0.001);
 
   // Buying Electronics Wing before VIP Galleria is blocked by adjacency prerequisite
-  save.cash = 1000;
+  save.cash = 8000;
   const blockedTech = eco.purchaseExpansionPlot(save, 'expand_electronics');
   assert.equal(blockedTech.purchased, false);
   assert.equal(blockedTech.reason, 'prerequisite_locked');
   assert.ok(!save.unlockedZones.includes('expand_electronics'));
 
-  // Unlocking VIP Galleria then Electronics Wing succeeds & applies x1.20 tech profit (x1.15 with Tech Lab = 1.38)
+  // Unlocking Food Court -> VIP Galleria -> Electronics Wing succeeds & applies x1.20 tech profit (x1.15 with Tech Lab = 1.38)
+  assert.equal(eco.purchaseExpansionPlot(save, 'expand_foodcourt').purchased, true);
   assert.equal(eco.purchaseExpansionPlot(save, 'expand_galleria').purchased, true);
   const techRes = eco.purchaseExpansionPlot(save, 'expand_electronics');
   assert.equal(techRes.purchased, true);
@@ -396,6 +463,267 @@ test('Store Expansion mechanic unlocks Cold Storage & Electronics plots with ear
   assert.ok(toTech.some((p) => Math.abs(p.x - 25.8) < 0.3 && Math.abs(p.z - -9.7) < 0.3));
   assert.ok(toTech.some((p) => Math.abs(p.x - 29.4) < 0.3 && Math.abs(p.z - -9.7) < 0.3));
 });
+
+test('My Perfect Hotel / Pizza Ready dynamic random upgrade & boost offers generate, discount, and claim cleanly', () => {
+  const save = createInitialSaveState();
+  save.unlockedZones.push('dept_grocery', 'checkout_1', 'dept_beverages');
+  save.shelfStock.grocery = 1;
+  save.cash = 20;
+
+  // 1. Flash-discounted permanent upgrade offer (-30% off) rejects when cash is too low, succeeds once affordable
+  const upgOffer = generateRandomOffer(save, 1, 0, 5, () => 0.1, 'upgrade_discount');
+  assert.equal(upgOffer.kind, 'upgrade_discount');
+  assert.ok(upgOffer.upgradeKey);
+  assert.ok(upgOffer.originalCost && upgOffer.cost < upgOffer.originalCost);
+
+  const cantAfford = applyRandomOfferClaim(save, upgOffer);
+  assert.equal(cantAfford.claimed, false);
+  assert.equal(cantAfford.reason, 'insufficient_cash');
+
+  save.cash = upgOffer.cost + 15;
+  const bought = applyRandomOfferClaim(save, upgOffer);
+  assert.equal(bought.claimed, true);
+  assert.equal(save.cash, 15);
+  assert.equal(save.upgrades[upgOffer.upgradeKey!], 1);
+
+  // 2. Free Super Hands (+6) booster & Express Stock Drop work with zero cash cost
+  const carryOffer = generateRandomOffer(save, 2, 0, 5, () => 0.5, 'temp_carry');
+  assert.equal(carryOffer.cost, 0);
+  const carryClaim = applyRandomOfferClaim(save, carryOffer);
+  assert.equal(carryClaim.claimed, true);
+  assert.equal(carryClaim.boosterGranted, 'mega_carry');
+  assert.equal(getPlayerCarryCapacity(0, false, true), getPlayerCarryCapacity(0, false, false) + 6);
+
+  const stockOffer = generateRandomOffer(save, 3, 0, 5, () => 0.5, 'free_stock_drop');
+  const stockClaim = applyRandomOfferClaim(save, stockOffer);
+  assert.equal(stockClaim.claimed, true);
+  assert.ok(save.shelfStock.grocery >= 6);
+
+  // 3. Cooldown stays inside 24-36s window
+  const cd = getRandomOfferCooldownSec(() => 0.5);
+  assert.ok(cd >= 24 && cd <= 36);
+});
+
+test('Rush Hour event doubles player movement speed and boosts customer flow & capacity', async () => {
+  const eco = await import('./marketEconomy');
+
+  // 1. Controlled base walk speed (6.0), gentle +7%/lvl upgrades, exact 2x Rush punch early, and soft cap on stacked boosts
+  const baseWalk = eco.getPlayerSpeed(0, false, 1.0, false, false, false);
+  const rushBase = eco.getPlayerSpeed(0, false, 1.0, false, false, true);
+  assert.equal(baseWalk, eco.PLAYER_BASE_SPEED);
+  assert.ok(Math.abs(rushBase - baseWalk * 2.0) < 0.0001);
+
+  const lv1Walk = eco.getPlayerSpeed(1, false, 1.0, false, false, false);
+  const lv6Walk = eco.getPlayerSpeed(6, false, 1.0, false, false, false);
+  assert.ok(lv1Walk > baseWalk && lv1Walk < baseWalk * 1.1);
+  assert.ok(lv6Walk > lv1Walk && lv6Walk <= 9.0);
+
+  // Even stacking max Lv6 + Turbo + Pet + Scooter + Dash + Rush Hour stays smoothly soft-capped!
+  const stackedRush = eco.getPlayerSpeed(6, true, 1.15, true, true, true);
+  assert.ok(stackedRush > lv6Walk && stackedRush <= eco.PLAYER_MAX_SPEED);
+  assert.ok(stackedRush >= eco.PLAYER_SOFT_CAP_START);
+
+  // 2. Customer capacity expands significantly during Rush Hour (and stays 0 when store is closed)
+  assert.equal(eco.getRushHourCapacityBonus(0, true), 0);
+  assert.equal(eco.getRushHourCapacityBonus(10, false), 10);
+  const boostedCap = eco.getRushHourCapacityBonus(10, true);
+  assert.ok(boostedCap >= 15 && boostedCap <= 30);
+
+  // 3. Customer spawn interval accelerates > 2x faster during Rush Hour
+  const normalInterval = eco.getCustomerSpawnInterval(0, false);
+  const rushInterval = eco.getCustomerSpawnInterval(0, true);
+  assert.ok(rushInterval < normalInterval * 0.45);
+  assert.ok(eco.getCustomerSpawnInterval(5, true) >= 0.55);
+  assert.equal(eco.RUSH_HOUR_SPEED_MULT, 2.0);
+  assert.ok(eco.RUSH_HOUR_DURATION_SEC >= 15 && eco.RUSH_HOUR_INTERVAL_SEC >= 30);
+});
+
+test('Automatic free warehouse refills, Stage/Star milestone rewards, and spill cleanup cash tips work cleanly', async () => {
+  const eco = await import('./marketEconomy');
+  const save = createInitialSaveState();
+  save.unlockedZones.push('dept_grocery', 'checkout_1');
+  save.warehouseStock.grocery = 1;
+  const cashBeforeRefill = save.cash;
+
+  // 1. Warehouse auto-refills unlocked raw bays for FREE (zero cash deducted!)
+  const baseInterval = eco.getWarehouseAutoRefillInterval(save);
+  assert.equal(baseInterval, eco.WAREHOUSE_AUTO_REFILL_BASE_SEC);
+  const refilled = eco.applyWarehouseAutoRefill(save);
+  assert.deepEqual(refilled, ['grocery']);
+  assert.equal(save.warehouseStock.grocery, 3);
+  assert.equal(save.cash, cashBeforeRefill);
+
+  // Robotic Auto-Loader speeds up refill cadence and doubles batch size
+  save.unlockedZones.push('warehouse_autoloader');
+  assert.ok(eco.getWarehouseAutoRefillInterval(save) < baseInterval);
+  eco.applyWarehouseAutoRefill(save);
+  assert.equal(save.warehouseStock.grocery, 7);
+
+  // 2. Stage & Star milestones award bonus cash once without repeating
+  const cashPreMilestone = save.cash;
+  const firstClaim = eco.claimDueMilestones(save);
+  assert.ok(firstClaim.cashAwarded >= 45);
+  assert.ok(firstClaim.labels.some((l) => l.includes('STAGE 2')));
+  assert.equal(save.cash, cashPreMilestone + firstClaim.cashAwarded);
+
+  const repeatClaim = eco.claimDueMilestones(save);
+  assert.equal(repeatClaim.cashAwarded, 0);
+  assert.equal(repeatClaim.labels.length, 0);
+
+  // 3. Floor spill cleanup grants instant cash tips scaled by stage
+  const tip = eco.getSpillCleanupTip(save);
+  assert.ok(tip >= 20);
+});
+
+test('Randomized shopper emotes escalate impatience stages cleanly and avoid repeating consecutive emotes', async () => {
+  const emotes = await import('./shopperEmotes');
+
+  // 1. Escalating impatience thresholds: >70% calm (0), 45-70% fidget (1), 22-45% rage_shake (2), <=22% mega_rage (3)
+  assert.equal(emotes.getImpatienceStage(85, 100), 0);
+  assert.equal(emotes.getImpatienceStage(60, 100), 1);
+  assert.equal(emotes.getImpatienceStage(35, 100), 2);
+  assert.equal(emotes.getImpatienceStage(15, 100), 3);
+
+  const stage0 = emotes.getImpatienceVisuals(0, false, 2, false);
+  const stage1 = emotes.getImpatienceVisuals(1, true, 2, false);
+  const stage2 = emotes.getImpatienceVisuals(2, false, 2, false);
+  const stage3 = emotes.getImpatienceVisuals(3, true, 2, false);
+
+  assert.equal(stage0.mood, 'normal');
+  assert.equal(stage0.blushLevel, 0);
+  assert.equal(stage1.mood, 'fidget_tap');
+  assert.ok(stage1.blushLevel > 0 && stage1.blushLevel < 0.3);
+  assert.equal(stage2.mood, 'rage_shake');
+  assert.ok(stage2.blushLevel >= 0.5 && stage2.steamRatePerSec > 0);
+  assert.equal(stage2.icon, 'sweat');
+  assert.equal(stage3.mood, 'mega_rage');
+  assert.equal(stage3.blushLevel, 1.0);
+  assert.equal(stage3.icon, 'anger_vein');
+  assert.ok(stage3.steamRatePerSec > stage2.steamRatePerSec);
+
+  // 2. Queue idle emotes cover hopping/peeking/shimmy when calm and never repeat lastEmote
+  const calmRoll1 = emotes.pickQueueIdleEmote(0, 'none', () => 0.1);
+  assert.equal(calmRoll1.emote, 'line_hop');
+  const calmRoll2 = emotes.pickQueueIdleEmote(0, 'line_hop', () => 0.1);
+  assert.notEqual(calmRoll2.emote, 'line_hop');
+  const calmRoll3 = emotes.pickQueueIdleEmote(1, 'peek_hop', () => 0.99);
+  assert.equal(calmRoll3.emote, 'shimmy_dance');
+
+  // Heated queue emotes pick steam-puffing antics and avoid immediate repeats
+  const rageRoll1 = emotes.pickQueueIdleEmote(3, 'none', () => 0.1);
+  const rageRoll2 = emotes.pickQueueIdleEmote(3, rageRoll1.emote, () => 0.1);
+  assert.notEqual(rageRoll2.emote, rageRoll1.emote);
+  assert.equal(rageRoll1.audioCue, 'steam');
+  assert.equal(rageRoll2.audioCue, 'steam');
+
+  // 3. Shelf-grab pool includes happy_hop, shimmy_dance, and cart_wheelie
+  const grab1 = emotes.pickShelfGrabEmote(false, false, 'none', () => 0.05);
+  const grab2 = emotes.pickShelfGrabEmote(false, false, 'none', () => 0.55);
+  const grab3 = emotes.pickShelfGrabEmote(true, false, 'none', () => 0.95);
+  assert.equal(grab1.emote, 'happy_hop');
+  assert.equal(grab2.emote, 'shimmy_dance');
+  assert.equal(grab3.emote, 'cart_wheelie');
+  assert.equal(grab3.bubbleText, 'ZOOM!');
+
+  // 4. Checkout victory pool covers victory_spin, victory_flip, and victory_dance without repeating
+  const vicSpin = emotes.pickCheckoutVictoryEmote(false, 'none', () => 0.05);
+  const vicFlip = emotes.pickCheckoutVictoryEmote(true, 'none', () => 0.55);
+  const vicDance = emotes.pickCheckoutVictoryEmote(false, 'none', () => 0.95);
+  assert.equal(vicSpin.emote, 'victory_spin');
+  assert.equal(vicFlip.emote, 'victory_flip');
+  assert.equal(vicDance.emote, 'victory_dance');
+  const nonRepeatVic = emotes.pickCheckoutVictoryEmote(false, 'victory_spin', () => 0.01);
+  assert.notEqual(nonRepeatVic.emote, 'victory_spin');
+
+  // 5. Queue emote cooldown speeds up when shoppers are furious
+  assert.ok(emotes.getNextQueueEmoteDelay(3, () => 0.5) < emotes.getNextQueueEmoteDelay(0, () => 0.5));
+});
+
+test('Trash bin & shopper litter cleanup tips, caps, and save sanitization work cleanly', async () => {
+  const eco = await import('./marketEconomy');
+  const save = createInitialSaveState();
+
+  // Closed empty shop spawns 0 litter
+  assert.equal(eco.getMaxActiveLitter(save.unlockedZones), 0);
+  assert.equal(save.trashCleaned, 0);
+
+  // Open mart scales litter cap cleanly and scales cleanup tips with stage
+  save.unlockedZones.push('dept_grocery', 'checkout_1');
+  assert.equal(eco.getMaxActiveLitter(save.unlockedZones), 3);
+  const earlyTip = eco.getLitterCleanupTip(save);
+  assert.ok(earlyTip >= 10);
+
+  save.unlockedZones.push(
+    'dept_beverages',
+    'dept_snacks',
+    'dept_dairy',
+    'checkout_2',
+    'expand_bakery',
+    'expand_foodcourt',
+    'expand_cafe',
+    'expand_galleria',
+  );
+  assert.ok(eco.getMaxActiveLitter(save.unlockedZones) >= 3);
+  assert.ok(eco.getMaxActiveLitter(save.unlockedZones) <= 6);
+  assert.ok(eco.getLitterCleanupTip(save) > earlyTip);
+
+  // Backward-compatible sanitization preserves valid trashCleaned and defaults missing values to 0
+  const sanitizedMissing = eco.sanitizeSaveState({ cash: 100 });
+  assert.equal(sanitizedMissing.trashCleaned, 0);
+  const sanitizedExisting = eco.sanitizeSaveState({ trashCleaned: 14 });
+  assert.equal(sanitizedExisting.trashCleaned, 14);
+});
+
+test('CrazyGames SDK v3 platform mute priority, midgame ad cooldown, and Cloud Save reconciliation', async () => {
+  const sdk = await import('./portalSDK');
+
+  // 1. Platform mute ALWAYS overrides in-game unmute
+  assert.equal(sdk.computeEffectiveMute(false, false), false);
+  assert.equal(sdk.computeEffectiveMute(true, false), true);
+  assert.equal(sdk.computeEffectiveMute(false, true), true);
+  assert.equal(sdk.computeEffectiveMute(true, true), true);
+
+  // 2. Midgame ads never trigger during tutorial, Rush Hour, early session, or before 180s cooldown
+  assert.equal(sdk.isMidgameAdReady(0, 120_000, true, false), false);
+  assert.equal(sdk.isMidgameAdReady(0, 120_000, false, true), false);
+  assert.equal(sdk.isMidgameAdReady(0, 45_000, false, false), false);
+  assert.equal(sdk.isMidgameAdReady(0, 95_000, false, false), true);
+  assert.equal(sdk.isMidgameAdReady(100_000, 200_000, false, false), false);
+  assert.equal(
+    sdk.isMidgameAdReady(100_000, 100_000 + sdk.MIDGAME_AD_COOLDOWN_MS, false, false),
+    true,
+  );
+
+  // 3. Cloud Save reconciliation picks whichever valid save has further gameplay progression
+  const localSave = createInitialSaveState();
+  localSave.cash = 120;
+  localSave.unlockedZones = ['dept_grocery'];
+  localSave.customersServed = 2;
+  localSave.totalRevenue = 80;
+
+  const cloudSave = createInitialSaveState();
+  cloudSave.cash = 450;
+  cloudSave.unlockedZones = ['dept_grocery', 'checkout_1', 'dept_beverages'];
+  cloudSave.customersServed = 18;
+  cloudSave.totalRevenue = 920;
+
+  assert.equal(sdk.pickBetterSaveSnapshot(localSave, cloudSave), cloudSave);
+  assert.equal(sdk.pickBetterSaveSnapshot(cloudSave, localSave), cloudSave);
+  assert.equal(sdk.pickBetterSaveSnapshot(localSave, null), localSave);
+  assert.equal(sdk.pickBetterSaveSnapshot(null, cloudSave), cloudSave);
+  assert.equal(sdk.pickBetterSaveSnapshot(null, null), null);
+
+  // 4. CrazyGames SDK initializes on CrazyGames hosts/iframes & local standalone, but skips unrelated iframes
+  assert.equal(sdk.shouldInitCrazyGamesSDK('games.crazygames.com', 'https://www.crazygames.com/', true), true);
+  assert.equal(sdk.shouldInitCrazyGamesSDK('cdn.example.com', 'https://developer.crazygames.com/', true), true);
+  assert.equal(sdk.shouldInitCrazyGamesSDK('localhost', '', false), true);
+  assert.equal(sdk.shouldInitCrazyGamesSDK('ais-dev-preview.run.app', 'https://aistudio.google.com/', true), false);
+});
+
+
+
+
+
 
 
 

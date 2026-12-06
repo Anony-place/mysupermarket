@@ -4,8 +4,6 @@ import {
   ActiveBooster,
   ActiveEventBanner,
   BoosterType,
-  DailyPerkId,
-  DaySummaryReport,
   DepartmentHUDSnapshot,
   DepartmentId,
   GamePhase,
@@ -16,10 +14,10 @@ import {
   PassiveGeneratorId,
   PetId,
   PriceTier,
-  PrizeWheelSlice,
   QuestMetric,
+  RandomOfferKind,
+  RandomOfferState,
   RewardNotification,
-  RushChallengeState,
   SaveState,
   SkinId,
   ThemeId,
@@ -32,14 +30,18 @@ import { CharacterRig } from '../entities/CharacterRig';
 import { PetRig } from '../entities/PetRig';
 import { TutorialGuide3D } from '../entities/TutorialGuide3D';
 import { ActionRing3D } from '../entities/ActionRing3D';
-import { createProductMesh } from '../graphics/MarketPropsFactory';
+import { createCarriedTrashBagMesh, createProductMesh } from '../graphics/MarketPropsFactory';
 import { CustomerCheckoutCallback, CustomerManager } from '../ai/CustomerAI';
 import { DriveThruManager } from '../ai/DriveThruAI';
 import { WorldEventsCallbacks, WorldEventsManager } from '../ai/WorldEventsAI';
 import { EmployeeManager } from '../ai/EmployeeAI';
 import { VFXManager } from '../vfx/VFXManager';
 import { SoundEngine } from '../audio/SoundEngine';
-import { portalSDK } from '../systems/portalSDK';
+import {
+  computeEffectiveMute,
+  pickBetterSaveSnapshot,
+  portalSDK,
+} from '../systems/portalSDK';
 import {
   PET_DEFS,
   SKIN_DEFS,
@@ -56,40 +58,52 @@ import {
   getWorldDef,
   getWorldMultiplier,
   incrementQuestProgress,
-  rollDailyPerkChoices,
 } from '../systems/commercialContent';
+import {
+  applyRandomOfferClaim,
+  generateRandomOffer,
+  getRandomOfferCooldownSec,
+} from '../systems/randomOffers';
 import {
   DAY_LENGTH_SECONDS,
   DEPARTMENT_DEFS,
   EMPLOYEE_CATALOG,
   EXPANSION_PLOT_DEFS,
   PRICE_TIER_CONFIG,
-  PRIZE_WHEEL_SLICES,
+  RUSH_HOUR_DURATION_SEC,
+  RUSH_HOUR_INITIAL_DELAY_SEC,
+  RUSH_HOUR_INTERVAL_SEC,
   SAVE_STORAGE_KEY,
   UNLOCK_PADS,
   UPGRADE_CONFIGS,
+  WAREHOUSE_AUTO_REFILL_BASE_SEC,
   WING_EXPANSION_IDS,
   addExperience,
+  applyWarehouseAutoRefill,
   calculateStoreRating,
+  claimDueMilestones,
   computeDailyObjectives,
-  computeFeverGain,
   computeInventoryAlerts,
   computeUnlockDrain,
   createInitialSaveState,
   getCheckoutSpeedMultiplier,
-  getDailyStaffWages,
   getDepartmentByZoneId,
   getDepartmentDef,
   getDepartmentPlotMultiplier,
   getEffectivePriceMultiplier,
+  getLitterCleanupTip,
+  getMaxActiveLitter,
   getNextExpansionHint,
   getPlayerCarryCapacity,
   getPlayerSpeed,
   getRetailPrice,
   getShelfCapacity,
   getShelfStockStatus,
+  getSpillCleanupTip,
+  getStoreStageInfo,
   getUnitProfitMargin,
   getUpgradeCost,
+  getWarehouseAutoRefillInterval,
   getWholesaleCrateCost,
   getXpForNextLevel,
   orderWholesaleCrate,
@@ -171,43 +185,53 @@ export class GameEngine {
 
   private save: SaveState;
   private phase: GamePhase = 'title';
-  private daySummary: DaySummaryReport | null = null;
   private rafId = 0;
   private timerId = 0;
   private disposed = false;
+  private adPaused = false;
+  private menuOpen = false;
+  private unsubscribeMute: (() => void) | null = null;
   private lastTimestamp = 0;
   private hudEmitAccum = 0;
   private saveAccum = 0;
-  private spillTimer = 22;
-  private eventTimer = 28;
-  private deliveryRushTimer = 38;
-  private crateSpawnTimer = 14;
+  private spillTimer = 18;
+  private litterTimer = 11;
+  private rushHourActiveSec = 0;
+  private rushHourMaxSec = RUSH_HOUR_DURATION_SEC;
+  private rushHourCooldownSec = RUSH_HOUR_INITIAL_DELAY_SEC;
   private steamAccum = 0;
   private pickupCooldown = 0;
   private restockCooldown = 0;
+  private trashDumpCooldown = 0;
   private popupTextCooldown = 0;
-  private boothCooldown = 0;
+  private padDrainJuiceCooldown = 0;
+  private footstepAccum = 0;
+  private windTrailAccum = 0;
+  private prevMoveDirX = 0;
+  private prevMoveDirZ = 0;
   private comboCount = 0;
   private comboDecayTimer = 0;
   private shakeIntensity = 0;
 
-  // High-retention active arcade loop state
-  private feverPct = 18;
+  // Endless Hyper-Casual Arcade Loop state
+  private feverPct = 0;
   private feverActiveSec = 0;
   private dashStamina = 100;
   private dashActiveSec = 0;
   private ridingScooter = false;
-  private prizeWheelCooldownSec = 0;
-  private prizeWheelWalkCooldown = 0;
   private generatorTimers = new Map<PassiveGeneratorId, number>();
-  private autoLoaderTimer = 6.0;
+  private warehouseRefillTimer = WAREHOUSE_AUTO_REFILL_BASE_SEC;
   private stockSyncAccum = 0;
   private stockVisualsDirty = true;
-  private challengeCooldownSec = 24;
-  private activeChallenge: RushChallengeState | null = null;
-  private nextChallengeId = 1;
+
+  // Dynamic My Perfect Hotel / Pizza Ready style Random Upgrade & Boost Offers
+  private activeRandomOffer: RandomOfferState | null = null;
+  private randomOfferCooldownSec = 14;
+  private nextRandomOfferId = 1;
+  private randomOfferWalkCooldown = 0;
 
   private playerCarry: DepartmentId[] = [];
+  private playerTrashCarry = 0;
   private activeEvent: ActiveEventBanner | null = null;
   private activeBooster: ActiveBooster | null = null;
   private notification: RewardNotification | null = null;
@@ -226,10 +250,16 @@ export class GameEngine {
   };
   private joyDirX = 0;
   private joyDirZ = 0;
+  private playerVelX = 0;
+  private playerVelZ = 0;
+  private camLookAheadX = 0;
+  private camLookAheadZ = 0;
+  private buildZoomTimer = 0;
 
   private titleAngle = 0;
   private readonly cameraTarget = new THREE.Vector3();
   private readonly desiredCamPos = new THREE.Vector3();
+  private readonly smoothedCamTarget = new THREE.Vector3();
 
   constructor(container: HTMLElement, callbacks: GameEngineCallbacks) {
     this.container = container;
@@ -299,8 +329,18 @@ export class GameEngine {
     this.scene.add(rimLight);
 
     this.sound = new SoundEngine();
-    this.sound.setMuted(this.save.muted);
+    this.syncEffectiveAudioMute();
     this.sound.setMusicEnabled(this.save.musicEnabled);
+    this.unsubscribeMute = portalSDK.onMuteChange(() => {
+      this.syncEffectiveAudioMute();
+      this.emitHUD();
+    });
+    void portalSDK.init().then(() => {
+      if (this.disposed) return;
+      this.syncEffectiveAudioMute();
+      this.hydrateFromCloudSave();
+      this.emitHUD();
+    });
 
     this.vfx = new VFXManager(this.scene);
     this.world = new MarketWorld(this.scene);
@@ -318,7 +358,9 @@ export class GameEngine {
       hatStyle: skin.hatStyle,
       scale: 1.06,
     });
-    this.playerRig.group.position.set(2.2, 0, 5.2);
+    const startX = this.save.unlockedZones.length === 0 ? -3.8 : 2.2;
+    const startZ = this.save.unlockedZones.length === 0 ? 5.2 : 5.2;
+    this.playerRig.group.position.set(startX, 0, startZ);
     if (this.save.unlockedZones.includes('vehicle_scooter')) {
       this.ridingScooter = true;
       this.playerRig.setRidingScooter(true);
@@ -341,7 +383,7 @@ export class GameEngine {
     // Animated 3D Companion Pet
     this.petRig = new PetRig();
     this.petRig.setPet(this.save.equippedPet);
-    this.petRig.group.position.set(3.2, 0, 6.2);
+    this.petRig.group.position.set(startX + 1.0, 0, startZ + 1.0);
     this.scene.add(this.petRig.group);
 
     // Live 3D Guided Onboarding Tutorial Arrow & Floor Chevrons
@@ -354,9 +396,7 @@ export class GameEngine {
 
     this.applyWorldVisuals();
     this.syncWorldFromSave();
-    this.customers.spawnInitialShoppers(this.save, 4);
-    this.customers.spawnInstantCheckoutShopper(this.save);
-    this.driveThru.spawnInitialCars();
+    this.spawnActiveWorldTraffic();
 
     this.bindEvents();
     this.exposeDebugHooks();
@@ -438,61 +478,145 @@ export class GameEngine {
       buyOrEquipPet: (petId: PetId) => this.buyOrEquipPet(petId),
       buyOrEquipTheme: (themeId: ThemeId) => this.buyOrEquipTheme(themeId),
       skipTutorial: () => this.skipTutorial(),
-      claimQuestById: (id: string) => this.claimQuestById(id),
-      triggerShoplifter: () =>
-        this.events.triggerShoplifterNow(this.save, this.getEventCallbacks()),
-      triggerVipLimo: () => this.events.triggerVipLimoNow(),
-      triggerDeliveryRush: () => this.triggerDeliveryRushNow(),
-      triggerDaySummary: () => this.openDaySummaryNow(),
-      selectDailyPerk: (perkId: DailyPerkId) => this.selectDailyPerk(perkId),
-      spawnMysteryCrate: () => this.spawnMysteryCrateNow(),
       toggleScooter: () => this.toggleScooter(),
       triggerDash: () => this.triggerDash(),
-      triggerFever: () => this.activateHyperFever(15),
-      spinPrizeWheel: (sliceId?: string) => this.spinPrizeWheel(sliceId),
-      triggerChallenge: () => this.startRushChallenge(),
+      triggerRushHourNow: (durationSec?: number) => this.triggerRushHourNow(durationSec),
+      spawnRandomOfferNow: (kind?: RandomOfferKind) => this.spawnRandomOfferNow(kind),
+      claimRandomOffer: () => this.claimRandomOffer(),
+      dismissRandomOffer: () => this.dismissRandomOffer(),
+      spawnSpillNow: (x = 0.0, z = 4.2) => {
+        this.world.spawnSpill(x, z);
+        this.emitHUD();
+      },
+      playPlayerEmote: (
+        emote: 'happy_hop' | 'victory_flip' | 'mop_spin' | 'startle_jump' | 'catch_pop',
+      ) => {
+        this.playerRig.playEmote(emote);
+        this.renderer.render(this.scene, this.camera);
+      },
+      triggerShopperEmote: (kind: 'queue_hop' | 'mega_rage' | 'victory_spin') => {
+        const res = this.customers.triggerDemoShopperEmote(kind);
+        this.renderer.render(this.scene, this.camera);
+        return res;
+      },
+      spawnLitterNow: (x = 1.6, z = 6.2, variant?: 'cup' | 'wrapper' | 'box') => {
+        const item = this.world.spawnLitter(x, z, variant);
+        this.renderer.render(this.scene, this.camera);
+        return item.id;
+      },
+      givePlayerCrate: (deptId: DepartmentId = 'grocery', count = 2) => {
+        this.playerTrashCarry = 0;
+        for (let i = 0; i < count; i++) this.playerCarry.push(deptId);
+        this.syncPlayerCarryVisuals();
+        this.emitHUD();
+        this.renderer.render(this.scene, this.camera);
+      },
+      setPlayerPos: (x: number, z: number) => {
+        this.playerRig.group.position.set(x, 0, z);
+        this.renderer.render(this.scene, this.camera);
+      },
+      triggerCheckoutScanDemo: (laneIndex = 0, cashAmount = 95) => {
+        this.world.triggerCheckoutScanFlash(laneIndex);
+        if (cashAmount > 0) this.world.addCashToCheckout(laneIndex, cashAmount);
+        this.renderer.render(this.scene, this.camera);
+      },
+      triggerRewardedBoost: (kind: 'rush_2x' | 'mega_cash' = 'rush_2x') =>
+        this.triggerRewardedBoost(kind),
+      setMenuOpen: (open: boolean) => this.setMenuOpen(open),
+      setMuted: (muted: boolean) => this.setMuted(muted),
       getState: () => ({
         phase: this.phase,
         cash: Math.floor(this.save.cash),
         level: this.save.level,
-        dayNumber: this.save.dayNumber,
+        starRating: calculateStoreRating(this.save),
         activeWorldId: this.save.activeWorldId,
         unlockedWorlds: [...this.save.unlockedWorlds],
         equippedSkin: this.save.equippedSkin,
         equippedPet: this.save.equippedPet,
         equippedTheme: this.save.equippedTheme,
         tutorialStep: this.save.tutorialStep,
-        activeDailyPerk: this.save.activeDailyPerk,
-        deliveryPalletsActive: this.world.deliveryPallets.length,
-        deliveryPalletsCollected: this.save.deliveryPalletsCollected,
+        isOnboardingMode:
+          this.save.tutorialStep < TUTORIAL_COMPLETE_STEP &&
+          !this.save.unlockedZones.includes('dept_beverages'),
+        storeStage: getStoreStageInfo(this.save.unlockedZones),
+        claimedStageMilestones: [...(this.save.claimedStageMilestones ?? [1])],
+        claimedStarMilestones: [...(this.save.claimedStarMilestones ?? [])],
+        visiblePadIds: Array.from(this.world.unlockPads.values())
+          .filter((p) => p.visible)
+          .map((p) => p.def.id),
         unlockedZones: [...this.save.unlockedZones],
+        warehouseStock: { ...this.save.warehouseStock },
+        spillsActive: this.world.spills.length,
+        spillsCleaned: this.save.spillsCleaned,
+        litterActive: this.world.litterItems.length,
+        trashCleaned: this.save.trashCleaned,
+        carryingCount: this.playerCarry.length,
+        carryingTrashCount: this.playerTrashCarry,
+        trashBinsUnlocked: this.world.trashBins.filter((b) => b.unlocked).map((b) => b.id),
+        checkoutCashPending: this.world.checkouts.reduce((s, c) => s + c.cashPileAmount, 0),
         activeCustomers: this.customers.customers.length,
+        shopperEmotes: this.customers.getEmoteSummary(),
+        maxCustomerCapacity: this.customers.getMaxCapacity(this.save, this.rushHourActiveSec > 0),
         driveThruQueue: this.driveThru.getWaitingQueueCount(),
         driveThruServed: this.save.driveThruServed,
         artisanCrafted: this.save.artisanCrafted,
-        thievesCaught: this.save.thievesCaught,
-        activeThief: Boolean(this.events.activeThief),
-        limoActive: this.events.isLimoActive(),
         remodelLevel: this.save.upgrades.storeRemodel,
         booster: this.activeBooster?.type ?? null,
-        feverPct: Math.round(this.feverPct),
-        feverActiveSec: Number(this.feverActiveSec.toFixed(1)),
+        rushHourActiveSec: Number(this.rushHourActiveSec.toFixed(1)),
+        rushHourCooldownSec: Number(this.rushHourCooldownSec.toFixed(1)),
+        currentPlayerSpeed: Number(this.getCurrentPlayerSpeed().toFixed(2)),
+        playerEmote: this.playerRig.getActiveEmote(),
+        playerMood: this.playerRig.getMoodPose(),
+        sleepingStaffCount: Array.from(this.employees.employees.values()).filter((e) => e.isSleeping)
+          .length,
+        activePopCount: this.world.getActivePopCount(),
         ridingScooter: this.ridingScooter,
-        prizeWheelReady: this.prizeWheelCooldownSec <= 0,
         arcadeCashPending: this.getTotalGeneratorCash(),
         expandedWingCount: WING_EXPANSION_IDS.filter((z) => this.save.unlockedZones.includes(z)).length,
-        activeChallenge: this.activeChallenge ? { ...this.activeChallenge } : null,
+        activeRandomOffer: this.activeRandomOffer ? { ...this.activeRandomOffer } : null,
+        portalState: {
+          sdkInitialized: portalSDK.isInitialized(),
+          insideCrazyGames: portalSDK.isInsideCrazyGames(),
+          platformMuted: portalSDK.isPlatformMuted(),
+          userMuted: this.save.muted,
+          effectiveMuted: computeEffectiveMute(
+            this.save.muted || this.adPaused,
+            portalSDK.isPlatformMuted(),
+          ),
+          adPaused: this.adPaused,
+          menuOpen: this.menuOpen,
+        },
         playerPos: {
           x: Number(this.playerRig.group.position.x.toFixed(2)),
           z: Number(this.playerRig.group.position.z.toFixed(2)),
         },
       }),
+      movePlayerTo: (x: number, z: number) => {
+        this.playerRig.group.position.set(x, 0, z);
+        this.playerVelX = 0;
+        this.playerVelZ = 0;
+        this.renderer.render(this.scene, this.camera);
+        this.emitHUD();
+      },
     };
+  }
+
+  private spawnActiveWorldTraffic(): void {
+    const storeOpen =
+      this.save.unlockedZones.includes('dept_grocery') &&
+      this.save.unlockedZones.includes('checkout_1');
+    if (storeOpen) {
+      this.customers.spawnInitialShoppers(this.save, 3);
+      this.customers.spawnInstantCheckoutShopper(this.save);
+    }
+    if (this.save.unlockedZones.includes('drive_thru')) {
+      this.driveThru.spawnInitialCars();
+    }
   }
 
   private loadSave(): SaveState {
     try {
-      const raw = window.localStorage.getItem(SAVE_STORAGE_KEY);
+      const raw = portalSDK.getCloudItem(SAVE_STORAGE_KEY);
       if (!raw) return createInitialSaveState();
       return sanitizeSaveState(JSON.parse(raw));
     } catch {
@@ -500,12 +624,69 @@ export class GameEngine {
     }
   }
 
+  private hydrateFromCloudSave(): void {
+    try {
+      const raw = portalSDK.getCloudItem(SAVE_STORAGE_KEY);
+      if (!raw) return;
+      const cloudSave = sanitizeSaveState(JSON.parse(raw));
+      const best = pickBetterSaveSnapshot(this.save, cloudSave);
+      if (!best || best === this.save) return;
+      this.save = best;
+      const skin = getSkinDef(this.save.equippedSkin);
+      this.playerRig.applySkin(skin.shirtColor, skin.pantsColor, skin.hatColor, skin.hatStyle);
+      this.petRig.setPet(this.save.equippedPet);
+      this.ridingScooter = this.save.unlockedZones.includes('vehicle_scooter');
+      this.playerRig.setRidingScooter(this.ridingScooter);
+      this.syncEffectiveAudioMute();
+      this.sound.setMusicEnabled(this.save.musicEnabled);
+      this.applyWorldVisuals();
+      this.syncWorldFromSave();
+      this.persistSave();
+    } catch {
+      // Keep local save safely on malformed cloud payload
+    }
+  }
+
   private persistSave(): void {
     try {
-      window.localStorage.setItem(SAVE_STORAGE_KEY, JSON.stringify(this.save));
+      portalSDK.setCloudItem(SAVE_STORAGE_KEY, JSON.stringify(this.save));
     } catch {
       // Incognito / storage quota safe
     }
+  }
+
+  private syncEffectiveAudioMute(): void {
+    const effective = computeEffectiveMute(
+      this.save.muted || this.adPaused,
+      portalSDK.isPlatformMuted(),
+    );
+    this.sound.setMuted(effective);
+  }
+
+  private createAdHooks() {
+    return {
+      onAdStart: () => {
+        this.adPaused = true;
+        this.clearMovementInput();
+        this.syncEffectiveAudioMute();
+        this.emitHUD();
+      },
+      onAdEnd: () => {
+        this.adPaused = false;
+        this.syncEffectiveAudioMute();
+        if (this.phase === 'playing' && !this.menuOpen) {
+          portalSDK.gameplayStart();
+        }
+        this.emitHUD();
+      },
+    };
+  }
+
+  private isOnboardingActive(): boolean {
+    return (
+      this.save.tutorialStep < TUTORIAL_COMPLETE_STEP &&
+      !this.save.unlockedZones.includes('dept_beverages')
+    );
   }
 
   private applyWorldVisuals(): void {
@@ -657,9 +838,77 @@ export class GameEngine {
       portalSDK.gameplayStop();
     } else if (this.phase === 'paused') {
       this.phase = 'playing';
-      portalSDK.gameplayStart();
+      if (!this.menuOpen && !this.adPaused) {
+        portalSDK.gameplayStart();
+      }
     }
     this.emitHUD();
+  }
+
+  public setMenuOpen(open: boolean): void {
+    if (this.menuOpen === open) return;
+    this.menuOpen = open;
+    if (open) {
+      this.clearMovementInput();
+      portalSDK.gameplayStop();
+    } else if (this.phase === 'playing' && !this.adPaused) {
+      portalSDK.gameplayStart();
+    }
+  }
+
+  /**
+   * Rewarded Ad Boost (CrazyGames SDK v3 rewarded video -> 2x Rush Speed & Bonus Cash).
+   * Grants immediately in standalone preview so players can test seamlessly outside the portal.
+   */
+  public async triggerRewardedBoost(kind: 'rush_2x' | 'mega_cash' = 'rush_2x'): Promise<boolean> {
+    if (this.adPaused) return false;
+    const outcome = await portalSDK.requestRewardedAd(this.createAdHooks());
+    if (outcome === 'error') {
+      this.pushNotification('Boost Unavailable', 'Try again in a moment for your free boost!', 'amber');
+      this.emitHUD();
+      return false;
+    }
+
+    const p = this.playerRig.group.position;
+    if (kind === 'rush_2x') {
+      const startedWave = this.triggerRushHourNow(26);
+      if (!startedWave) {
+        this.rushHourActiveSec = 26;
+        this.rushHourMaxSec = 26;
+        this.playerRig.setTurboAura(true);
+      }
+      this.activeBooster = {
+        type: 'fever_2x',
+        label: '2× RUSH BOOST',
+        remainingSec: 26,
+        maxSec: 26,
+      };
+      const bonus = Math.max(75, Math.round(75 + this.save.level * 30));
+      this.save.cash += bonus;
+      this.save.totalRevenue += bonus;
+      this.sound.playBoosterPickup();
+      portalSDK.happytime(0.9);
+      this.vfx.spawnConfettiBurst(p.x, 1.5, p.z, 28);
+      this.vfx.spawnFloatingText(p.x, 2.7, p.z, `2× RUSH +$${bonus}!`, '#f59e0b');
+      this.pushNotification(
+        'FREE 2× RUSH BOOST!',
+        `2× Speed + 2× Sales for 26s and +$${bonus} bonus cash!`,
+        'amber',
+      );
+    } else {
+      const grant = Math.max(150, Math.round(150 + this.save.level * 55));
+      this.save.cash += grant;
+      this.save.totalRevenue += grant;
+      this.sound.playLevelUp();
+      portalSDK.happytime(0.85);
+      this.vfx.spawnConfettiBurst(p.x, 1.5, p.z, 24);
+      this.vfx.spawnFloatingText(p.x, 2.7, p.z, `+$${grant} BONUS!`, '#10b981');
+      this.pushNotification('FREE CASH CRATE!', `+$${grant} added to your register!`, 'green');
+    }
+
+    this.persistSave();
+    this.emitHUD();
+    return true;
   }
 
   private clearMovementInput(): void {
@@ -763,6 +1012,7 @@ export class GameEngine {
       `${plot.floorStyleName} built · ${plot.perkSummary}${xpResult.leveledUp ? ` · Level ${this.save.level}!` : ''}`,
       'green',
     );
+    this.checkAndAwardMilestones();
     this.persistSave();
     this.emitHUD();
     return true;
@@ -805,133 +1055,28 @@ export class GameEngine {
     return true;
   }
 
-  /**
-   * Resolves a spin of the Interactive Lobby Lucky Prize Wheel!
-   */
-  public spinPrizeWheel(forcedSliceId?: string): PrizeWheelSlice | null {
-    if (this.prizeWheelCooldownSec > 0 && !forcedSliceId) return null;
-    const slice =
-      (forcedSliceId ? PRIZE_WHEEL_SLICES.find((s) => s.id === forcedSliceId) : undefined) ??
-      PRIZE_WHEEL_SLICES[Math.floor(Math.random() * PRIZE_WHEEL_SLICES.length)];
-
-    this.prizeWheelCooldownSec = 45;
+  private checkAndAwardMilestones(): void {
+    const res = claimDueMilestones(this.save);
+    if (res.cashAwarded <= 0 || res.labels.length === 0) return;
     const p = this.playerRig.group.position;
-    const worldMult = getWorldMultiplier(this.save.activeWorldId);
-
-    if (slice.kind === 'cash') {
-      const reward = Math.round(slice.amount * worldMult);
-      this.save.cash += reward;
-      this.save.totalRevenue += reward;
-      this.save.dailyRevenue += reward;
-      this.sound.playCash();
-      this.vfx.spawnConfettiBurst(p.x, 1.5, p.z, 26);
-      this.vfx.spawnFloatingText(p.x, 2.6, p.z, `+$${reward} WHEEL!`, '#22c55e');
-      this.pushNotification('Lucky Wheel Win!', `Won +$${reward} Cash Jackpot!`, 'amber');
-    } else if (slice.kind === 'fever') {
-      this.activateHyperFever(slice.amount);
-    } else if (slice.kind === 'restock') {
-      for (const def of DEPARTMENT_DEFS) {
-        if (this.save.unlockedZones.includes(def.zoneId)) {
-          this.save.shelfStock[def.id] = getShelfCapacity(def.id, this.save.upgrades.shelfCapacity);
-          if (!def.isArtisan) {
-            this.save.warehouseStock[def.id] = (this.save.warehouseStock[def.id] ?? 0) + 15;
-          }
-        }
-      }
-      this.sound.playUpgrade();
-      this.vfx.spawnConfettiBurst(p.x, 1.5, p.z, 22);
-      this.pushNotification('MEGA RESTOCK WIN!', 'Every shelf filled 100% + Bonus Warehouse crates!', 'teal');
-    } else if (slice.kind === 'vip_wave') {
-      this.events.triggerVipLimoNow();
-      this.customers.spawnVipAtRedCarpet(this.save);
-      this.customers.spawnVipAtRedCarpet(this.save);
-      this.sound.playLevelUp();
-      this.vfx.spawnConfettiBurst(p.x, 1.5, p.z, 28);
-      this.pushNotification('VIP LIMO WAVE!', '3x-Spend VIP Celebrity Shoppers flooding your mall!', 'amber');
-    }
-
-    portalSDK.happytime();
-    this.persistSave();
-    this.emitHUD();
-    return slice;
-  }
-
-  private addFever(amount: number): void {
-    if (this.feverActiveSec > 0) return;
-    const res = computeFeverGain(this.feverPct, amount);
-    this.feverPct = res.nextPct;
-    if (res.triggered) {
-      this.activateHyperFever(15);
-    }
-  }
-
-  private activateHyperFever(durationSec: number): void {
-    this.feverActiveSec = Math.max(this.feverActiveSec, durationSec);
-    this.feverPct = 100;
-    this.playerRig.setTurboAura(true);
-    this.shakeIntensity = 0.45;
     this.sound.playLevelUp();
     portalSDK.happytime();
-    const p = this.playerRig.group.position;
     this.vfx.spawnConfettiBurst(p.x, 1.6, p.z, 32);
-    this.vfx.spawnFloatingText(p.x, 2.7, p.z, 'HYPER-FEVER 2x!', '#f59e0b');
-    this.pushNotification(
-      'HYPER-FEVER ACTIVATED!',
-      '2x Cash Payouts, 1.55x Speed & Mega Cash Magnet for 15s!',
-      'amber',
-    );
-    this.emitHUD();
-  }
-
-  private startRushChallenge(): void {
-    const worldMult = getWorldMultiplier(this.save.activeWorldId);
-    const rollServe = this.nextChallengeId % 2 === 1;
-    const rewardCash = Math.round((rollServe ? 220 : 185) * worldMult);
-    const challenge: RushChallengeState = {
-      id: this.nextChallengeId++,
-      title: rollServe ? 'RUSH CRITIC CHALLENGE' : 'SPEED RESTOCK BLITZ',
-      subtitle: rollServe ? 'Serve 3 shoppers or Drive-Thru cars!' : 'Restock 6 shelf items quickly!',
-      kind: rollServe ? 'serve' : 'restock',
-      current: 0,
-      target: rollServe ? 3 : 6,
-      rewardCash,
-      remainingSec: 28,
-      maxSec: 28,
-    };
-    this.activeChallenge = challenge;
-    this.sound.playUnlock();
-    this.pushNotification(challenge.title, `${challenge.subtitle} (+$${rewardCash})`, 'amber');
-    this.emitHUD();
-  }
-
-  private progressChallenge(kind: 'serve' | 'restock', delta: number): void {
-    if (!this.activeChallenge || this.activeChallenge.kind !== kind) return;
-    this.activeChallenge.current = Math.min(
-      this.activeChallenge.target,
-      this.activeChallenge.current + delta,
-    );
-    if (this.activeChallenge.current >= this.activeChallenge.target) {
-      const reward = this.activeChallenge.rewardCash;
-      const title = this.activeChallenge.title;
-      this.activeChallenge = null;
-      this.challengeCooldownSec = 36;
-      this.save.cash += reward;
-      this.save.totalRevenue += reward;
-      this.save.dailyRevenue += reward;
-      this.gainXp(35);
-      this.addFever(30);
-      this.sound.playLevelUp();
-      portalSDK.happytime();
-      const p = this.playerRig.group.position;
-      this.vfx.spawnConfettiBurst(p.x, 1.5, p.z, 26);
-      this.vfx.spawnFloatingText(p.x, 2.6, p.z, `CHALLENGE +$${reward}!`, '#fbbf24');
-      this.pushNotification(`${title} COMPLETE!`, `Earned +$${reward} Bonus & +30% Fever!`, 'green');
+    this.vfx.spawnFloatingText(p.x, 2.9, p.z, `MILESTONE +$${res.cashAwarded}!`, '#fbbf24');
+    this.pushNotification('STORE MILESTONE!', res.labels.join(' · '), 'amber');
+    const stageNum = getStoreStageInfo(this.save.unlockedZones).stageNumber;
+    if (stageNum >= 3) {
+      void portalSDK.requestMidgameAd(
+        this.isOnboardingActive(),
+        this.rushHourActiveSec > 0,
+        this.createAdHooks(),
+      );
     }
   }
 
   public setMuted(muted: boolean): void {
     this.save.muted = muted;
-    this.sound.setMuted(muted);
+    this.syncEffectiveAudioMute();
     this.persistSave();
     this.emitHUD();
   }
@@ -986,11 +1131,15 @@ export class GameEngine {
     for (const s of [...this.world.spills]) {
       this.world.removeSpill(s.id);
     }
+    for (const l of [...this.world.litterItems]) {
+      this.world.removeLitter(l.id);
+    }
+    this.playerTrashCarry = 0;
+    this.syncPlayerCarryVisuals();
 
     this.applyWorldVisuals();
     this.syncWorldFromSave();
-    this.customers.spawnInitialShoppers(this.save, 4);
-    this.driveThru.spawnInitialCars();
+    this.spawnActiveWorldTraffic();
 
     const def = getWorldDef(worldId);
     this.sound.playLevelUp();
@@ -1004,6 +1153,11 @@ export class GameEngine {
     this.persistSave();
     this.renderer.render(this.scene, this.camera);
     this.emitHUD();
+    void portalSDK.requestMidgameAd(
+      this.isOnboardingActive(),
+      this.rushHourActiveSec > 0,
+      this.createAdHooks(),
+    );
     return true;
   }
 
@@ -1112,9 +1266,6 @@ export class GameEngine {
     return true;
   }
 
-  /**
-   * Claim a completed Daily Quest Chest (auto-rolls a brand-new replacement quest)!
-   */
   public claimQuestById(questId: string): boolean {
     const res = claimDailyQuestChest(this.save, questId);
     if (!res.claimed) return false;
@@ -1123,41 +1274,10 @@ export class GameEngine {
     portalSDK.happytime();
     const p = this.playerRig.group.position;
     this.vfx.spawnUnlockCelebration(p.x, 0.9, p.z, 0xfbbf24);
-    this.pushNotification('Quest Chest Opened!', `+$${res.cash} and +${res.xp} XP!`, 'amber');
+    this.pushNotification('Milestone Claimed!', `+$${res.cash} and +${res.xp} XP!`, 'amber');
     this.persistSave();
     this.emitHUD();
     return true;
-  }
-
-  /**
-   * Select 1 of 3 Daily Bonus Perks from the End-of-Day Profit Summary Modal to begin Day N+1!
-   */
-  public selectDailyPerk(perkId: DailyPerkId): void {
-    const perk = getPerkDef(perkId);
-    if (!perk) return;
-    this.save.activeDailyPerk = perkId;
-
-    if (perk.instantCash > 0) {
-      const bonus = Math.round(perk.instantCash * getWorldMultiplier(this.save.activeWorldId));
-      this.save.cash += bonus;
-    }
-
-    this.save.dayNumber += 1;
-    this.save.dayTimeSec = 0;
-    this.save.dailyRevenue = 0;
-    this.save.dailyExpenses = 0;
-    this.save.dailyItemsSold = 0;
-    this.save.dailyCustomersServed = 0;
-    this.daySummary = null;
-    this.phase = 'playing';
-
-    this.sound.playUpgrade();
-    portalSDK.gameplayStart();
-    const p = this.playerRig.group.position;
-    this.vfx.spawnUnlockCelebration(p.x, 0.9, p.z, 0x10b981);
-    this.pushNotification(`Day ${this.save.dayNumber} Started!`, `Perk: ${perk.title}`, 'green');
-    this.persistSave();
-    this.emitHUD();
   }
 
   public buyUpgrade(key: UpgradeKey): boolean {
@@ -1194,6 +1314,7 @@ export class GameEngine {
       cfg.description,
       key === 'storeRemodel' ? 'amber' : 'teal',
     );
+    this.checkAndAwardMilestones();
     this.persistSave();
     this.emitHUD();
     return true;
@@ -1290,31 +1411,41 @@ export class GameEngine {
       this.world.collectGeneratorCash(id);
     }
     this.generatorTimers.clear();
-    this.autoLoaderTimer = 6.0;
+    this.warehouseRefillTimer = WAREHOUSE_AUTO_REFILL_BASE_SEC;
     for (const s of [...this.world.spills]) {
       this.world.removeSpill(s.id);
     }
+    for (const l of [...this.world.litterItems]) {
+      this.world.removeLitter(l.id);
+    }
+    this.playerTrashCarry = 0;
+    this.syncPlayerCarryVisuals();
     this.world.hideMysteryCrate();
+    this.world.hideRandomOffer();
     this.activeEvent = null;
     this.activeBooster = null;
-    this.activeChallenge = null;
-    this.daySummary = null;
+    this.activeRandomOffer = null;
+    this.randomOfferCooldownSec = 14;
+    this.rushHourActiveSec = 0;
+    this.rushHourMaxSec = RUSH_HOUR_DURATION_SEC;
+    this.rushHourCooldownSec = RUSH_HOUR_INITIAL_DELAY_SEC;
+    this.spillTimer = 18;
+    this.litterTimer = 11;
     this.comboCount = 0;
-    this.feverPct = 18;
+    this.feverPct = 0;
     this.feverActiveSec = 0;
     this.dashStamina = 100;
     this.dashActiveSec = 0;
     this.ridingScooter = false;
     this.playerRig.setRidingScooter(false);
-    this.prizeWheelCooldownSec = 0;
-    this.challengeCooldownSec = 24;
+    this.playerRig.setTurboAura(false);
 
-    this.crateSpawnTimer = 14;
+    this.playerRig.group.position.set(-3.8, 0, 5.2);
+    this.petRig.group.position.set(-2.8, 0, 6.2);
     this.applyWorldVisuals();
     this.syncWorldFromSave();
-    this.customers.spawnInitialShoppers(this.save, 4);
-    this.customers.spawnInstantCheckoutShopper(this.save);
-    this.driveThru.spawnInitialCars();
+    this.spawnActiveWorldTraffic();
+    portalSDK.removeCloudItem(SAVE_STORAGE_KEY);
     this.persistSave();
     this.phase = 'playing';
     portalSDK.gameplayStart();
@@ -1328,6 +1459,11 @@ export class GameEngine {
 
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTimestamp) / 1000));
     this.lastTimestamp = now;
+
+    if (this.adPaused) {
+      this.scheduleNextTick();
+      return;
+    }
 
     if (this.phase === 'title') {
       this.titleAngle += dt * 0.14;
@@ -1350,13 +1486,13 @@ export class GameEngine {
   }
 
   private stepSimulation(dt: number): void {
+    if (this.adPaused) return;
     this.pickupCooldown = Math.max(0, this.pickupCooldown - dt);
     this.restockCooldown = Math.max(0, this.restockCooldown - dt);
     this.popupTextCooldown = Math.max(0, this.popupTextCooldown - dt);
-    this.boothCooldown = Math.max(0, this.boothCooldown - dt);
+    this.padDrainJuiceCooldown = Math.max(0, this.padDrainJuiceCooldown - dt);
+    this.randomOfferWalkCooldown = Math.max(0, this.randomOfferWalkCooldown - dt);
     this.shakeIntensity = Math.max(0, this.shakeIntensity - dt * 2.2);
-    this.prizeWheelCooldownSec = Math.max(0, this.prizeWheelCooldownSec - dt);
-    this.prizeWheelWalkCooldown = Math.max(0, this.prizeWheelWalkCooldown - dt);
 
     // Rechargeable Turbo Dash stamina
     if (this.dashActiveSec > 0) {
@@ -1365,18 +1501,20 @@ export class GameEngine {
       this.dashStamina = Math.min(100, this.dashStamina + dt * 24);
     }
 
-    // Hyper-Fever countdown
-    if (this.feverActiveSec > 0) {
-      this.feverActiveSec = Math.max(0, this.feverActiveSec - dt);
-      if (this.feverActiveSec <= 0) {
-        this.feverPct = 0;
+    // Rush Hour 2x movement speed & shopper wave countdown
+    if (this.rushHourActiveSec > 0) {
+      this.rushHourActiveSec = Math.max(0, this.rushHourActiveSec - dt);
+      if (this.rushHourActiveSec <= 0) {
         if (this.activeBooster?.type !== 'turbo_speed') {
           this.playerRig.setTurboAura(false);
+        }
+        if (this.activeEvent?.type === 'rush_hour') {
+          this.activeEvent = null;
         }
       }
     }
 
-    // 7 Passive Cash Tower Generators (Claw Corner, Arcade, VR Arena, EV Chargers, Pet Spa, Valet, VIP Cinema)!
+    // Passive Cash Tower Attractions
     const worldMult = getWorldMultiplier(this.save.activeWorldId);
     for (const gen of this.world.generators.values()) {
       if (!gen.unlocked) continue;
@@ -1391,41 +1529,27 @@ export class GameEngine {
       }
     }
 
-    // Warehouse Robotic Forklift Auto-Loader (+4 crates every 6s to all unlocked raw bays!)
-    if (this.save.unlockedZones.includes('warehouse_autoloader')) {
-      this.autoLoaderTimer -= dt;
-      if (this.autoLoaderTimer <= 0) {
-        this.autoLoaderTimer = 6.0;
-        let loadedAny = false;
-        for (const def of DEPARTMENT_DEFS) {
-          if (def.isArtisan || !this.save.unlockedZones.includes(def.zoneId)) continue;
-          const cur = this.save.warehouseStock[def.id] ?? 0;
-          if (cur < 60) {
-            this.save.warehouseStock[def.id] = Math.min(60, cur + 4);
-            loadedAny = true;
-          }
-        }
-        if (loadedAny) {
+    // Automatic Free Warehouse Refill Timer (zero manual crate menus!)
+    const hasAnyRawDept = DEPARTMENT_DEFS.some(
+      (d) => !d.isArtisan && this.save.unlockedZones.includes(d.zoneId),
+    );
+    if (hasAnyRawDept) {
+      const refillInterval = getWarehouseAutoRefillInterval(this.save);
+      this.warehouseRefillTimer -= dt;
+      if (this.warehouseRefillTimer <= 0) {
+        this.warehouseRefillTimer = refillInterval;
+        const refilledIds = applyWarehouseAutoRefill(this.save);
+        if (refilledIds.length > 0) {
           this.stockVisualsDirty = true;
-          this.vfx.spawnBurst(-11.0, 1.2, -12.6, 0x0ea5e9, 8);
-          this.vfx.spawnFloatingText(-11.0, 2.5, -12.6, '+AUTO CRATES', '#0ea5e9');
+          const firstDef = getDepartmentDef(refilledIds[0]);
+          this.vfx.spawnBurst(firstDef.warehouseX, 1.0, firstDef.warehouseZ, 0x10b981, 6);
         }
       }
     }
 
-    // Timed Rush Critic Micro-Challenge ticker
-    if (this.activeChallenge) {
-      this.activeChallenge.remainingSec -= dt;
-      if (this.activeChallenge.remainingSec <= 0) {
-        this.activeChallenge = null;
-        this.challengeCooldownSec = 32;
-      }
-    } else {
-      this.challengeCooldownSec -= dt;
-      if (this.challengeCooldownSec <= 0) {
-        this.startRushChallenge();
-      }
-    }
+    const isGrandOpened =
+      this.save.unlockedZones.includes('dept_beverages') ||
+      this.save.tutorialStep >= TUTORIAL_COMPLETE_STEP;
 
     if (this.comboDecayTimer > 0) {
       this.comboDecayTimer -= dt;
@@ -1440,9 +1564,6 @@ export class GameEngine {
     if (this.activeEvent) {
       this.activeEvent.remainingSec -= dt;
       if (this.activeEvent.remainingSec <= 0) {
-        if (this.activeEvent.type === 'delivery_rush') {
-          this.world.clearDeliveryPallets();
-        }
         this.activeEvent = null;
       }
     }
@@ -1451,72 +1572,101 @@ export class GameEngine {
       this.activeBooster.remainingSec -= dt;
       if (this.activeBooster.remainingSec <= 0) {
         this.activeBooster = null;
-        if (this.feverActiveSec <= 0) {
+        if (this.rushHourActiveSec <= 0) {
           this.playerRig.setTurboAura(false);
         }
       }
     }
 
-    // End-of-Day Profit Breakdown & Daily Perk Draft trigger
-    this.save.dayTimeSec += dt;
-    if (this.save.dayTimeSec >= DAY_LENGTH_SECONDS) {
-      this.openDaySummaryNow();
-      return;
-    }
+    // Pure 3-Event Endless Hyper-Casual Loop (post-opening):
+    // 1. Periodic Rush Hour (2x speed & customer surge)
+    // 2. Dynamic Random Upgrade & Free Boost Offers
+    // 3. Floor Spills to mop for instant cash tips
+    if (isGrandOpened) {
+      if (this.rushHourActiveSec <= 0) {
+        this.rushHourCooldownSec -= dt;
+        if (this.rushHourCooldownSec <= 0) {
+          this.triggerRushHourNow();
+        }
+      }
 
-    // Delivery Truck Express Rush Mini-Event!
-    this.deliveryRushTimer -= dt;
-    if (this.deliveryRushTimer <= 0 && this.world.deliveryPallets.length === 0) {
-      this.triggerDeliveryRushNow();
-      this.deliveryRushTimer = 50;
-    }
+      if (this.activeRandomOffer) {
+        this.activeRandomOffer.remainingSec -= dt;
+        if (this.activeRandomOffer.remainingSec <= 0) {
+          this.activeRandomOffer = null;
+          this.world.hideRandomOffer();
+          this.randomOfferCooldownSec = getRandomOfferCooldownSec();
+        }
+      } else {
+        this.randomOfferCooldownSec -= dt;
+        if (this.randomOfferCooldownSec <= 0) {
+          this.spawnRandomOfferNow();
+        }
+      }
 
-    // Rush Hour event timer
-    this.eventTimer -= dt;
-    if (this.eventTimer <= 0 && !this.activeEvent) {
-      this.activeEvent = {
-        type: 'rush_hour',
-        title: 'HYPERMARKET RUSH!',
-        subtitle: 'Double shopper wave & fast Drive-Thru cars!',
-        remainingSec: 22,
-        maxSec: 22,
-      };
-      this.sound.playUnlock();
-      this.eventTimer = 58;
-    }
+      this.spillTimer -= dt;
+      if (this.spillTimer <= 0 && this.world.spills.length < 2) {
+        const spots = [
+          { x: -2.6, z: 3.4 },
+          { x: 2.8, z: -0.6 },
+          { x: -3.2, z: -4.2 },
+          { x: 0.4, z: 4.8 },
+        ];
+        const spot = spots[Math.floor(Math.random() * spots.length)];
+        this.world.spawnSpill(spot.x, spot.z);
+        this.spillTimer = 24;
+      }
 
-    // Mystery Booster Crate spawn timer
-    if (!this.world.mysteryCrate.active) {
-      this.crateSpawnTimer -= dt;
-      if (this.crateSpawnTimer <= 0) {
-        this.spawnMysteryCrateNow();
-        this.crateSpawnTimer = 34;
+      // Shopper litter spawning (cups, wrappers, snack boxes) scaled by unlocked store wings!
+      const maxLitter = getMaxActiveLitter(this.save.unlockedZones);
+      this.litterTimer -= dt;
+      if (this.litterTimer <= 0 && this.world.litterItems.length < maxLitter) {
+        const litterSpots: { x: number; z: number }[] = [
+          { x: -1.6, z: 5.8 },
+          { x: 1.9, z: 3.4 },
+          { x: -4.2, z: 2.4 },
+          { x: 4.2, z: 1.6 },
+          { x: -0.8, z: -2.4 },
+          { x: 2.6, z: 5.6 },
+        ];
+        if (this.save.unlockedZones.includes('expand_foodcourt')) {
+          litterSpots.push({ x: -26.8, z: 4.2 }, { x: -29.2, z: 1.4 });
+        }
+        const spot = litterSpots[Math.floor(Math.random() * litterSpots.length)];
+        const tooClose = this.world.litterItems.some(
+          (l) => Math.hypot(l.x - spot.x, l.z - spot.z) < 1.35,
+        );
+        if (!tooClose) {
+          this.world.spawnLitter(
+            spot.x + (Math.random() - 0.5) * 0.7,
+            spot.z + (Math.random() - 0.5) * 0.7,
+          );
+        }
+        this.litterTimer = this.rushHourActiveSec > 0 ? 8.5 : 13.5;
       }
     }
 
-    // Floor spills
-    this.spillTimer -= dt;
-    if (this.spillTimer <= 0 && this.world.spills.length < 2) {
-      const spots = [
-        { x: -2.6, z: 3.4 },
-        { x: 2.8, z: -0.6 },
-        { x: -3.2, z: -4.2 },
-        { x: -12.4, z: 4.5 },
-      ];
-      const spot = spots[Math.floor(Math.random() * spots.length)];
-      this.world.spawnSpill(spot.x, spot.z);
-      this.spillTimer = 32;
+    // Playful tiny stink wisps rising off floor litter
+    for (const litter of this.world.litterItems) {
+      litter.stinkTimer -= dt;
+      if (litter.stinkTimer <= 0) {
+        litter.stinkTimer = 1.4 + Math.random() * 1.1;
+        this.vfx.spawnStinkWisp(litter.x, litter.z);
+      }
     }
-    if (this.world.spills.length > 0) {
-      this.save.cleanliness = Math.max(52, this.save.cleanliness - dt * 0.28 * this.world.spills.length);
+
+    const totalMess = this.world.spills.length + this.world.litterItems.length * 0.45;
+    if (totalMess > 0) {
+      this.save.cleanliness = Math.max(58, this.save.cleanliness - dt * 0.22 * totalMess);
     } else {
       this.save.cleanliness = Math.min(100, this.save.cleanliness + dt * 0.65);
     }
 
-    const fever2x = this.feverActiveSec > 0 || this.activeBooster?.type === 'fever_2x';
-    const hasTurbo = this.feverActiveSec > 0 || this.activeBooster?.type === 'turbo_speed';
+    const fever2x = this.activeBooster?.type === 'fever_2x';
+    const hasTurbo = this.activeBooster?.type === 'turbo_speed';
+    const isRushHour = this.rushHourActiveSec > 0;
 
-    this.updatePlayerMovement(dt, hasTurbo);
+    this.updatePlayerMovement(dt, hasTurbo, isRushHour);
     this.petRig.update(dt, this.playerRig.group.position, this.playerRig.group.rotation.y);
     this.updateTutorialArrow(dt);
     this.updateArtisanStations(dt);
@@ -1525,10 +1675,10 @@ export class GameEngine {
     const checkoutCallbacks = this.getCheckoutCallbacks();
     const eventCallbacks = this.getEventCallbacks();
 
-    this.customers.update(dt, this.save, this.activeEvent?.type === 'rush_hour', fever2x, checkoutCallbacks);
-    this.driveThru.update(dt, this.save);
-    this.events.update(dt, this.save, this.playerRig.group.position, eventCallbacks);
+    this.customers.update(dt, this.save, isRushHour, fever2x, checkoutCallbacks);
+    this.driveThru.update(dt, this.save, isRushHour);
 
+    const p = this.playerRig.group.position;
     this.employees.update(
       dt,
       this.save,
@@ -1549,11 +1699,21 @@ export class GameEngine {
         this.save.cleanliness = Math.min(100, this.save.cleanliness + 14);
         this.gainXp(10);
       },
+      p,
     );
 
-    const p = this.playerRig.group.position;
-    const playerNearDoor = Math.hypot(p.x - -1.8, p.z - 9.2) < 2.8;
-    this.world.update(dt, playerNearDoor || this.customers.isAnyoneNearDoor());
+    const playerNearDoor = Math.hypot(p.x - -1.8, p.z - 9.2) < 3.1;
+    const carryMode: 'empty' | 'crates' | 'trash' =
+      this.playerTrashCarry > 0 ? 'trash' : this.playerCarry.length > 0 ? 'crates' : 'empty';
+    const worldUpdate = this.world.update(
+      dt,
+      playerNearDoor || this.customers.isAnyoneNearDoor(),
+      p,
+      carryMode,
+    );
+    if (worldUpdate.doorJustOpened) {
+      this.sound.playDoorChime();
+    }
     this.stockSyncAccum += dt;
     if (this.stockVisualsDirty || this.stockSyncAccum >= 0.25) {
       this.stockVisualsDirty = false;
@@ -1567,21 +1727,49 @@ export class GameEngine {
     }
     this.vfx.update(dt);
 
-    // Dynamic arcade follow camera + subtle FOV speed zoom + tactile hit-punch shake!
+    // Smooth frame-rate-independent damped follow camera + movement look-ahead + celebratory build zoom pulse!
+    if (this.buildZoomTimer > 0) {
+      this.buildZoomTimer = Math.max(0, this.buildZoomTimer - dt);
+    }
+    const buildZoomAmount =
+      this.buildZoomTimer > 0 ? Math.sin((this.buildZoomTimer / 1.0) * Math.PI) * 2.1 : 0;
+
     const targetFov =
-      hasTurbo || this.dashActiveSec > 0 || this.ridingScooter || this.events.activeThief ? 48 : 44;
-    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
-      this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 6);
+      isRushHour || hasTurbo || this.dashActiveSec > 0 || this.ridingScooter
+        ? 47
+        : 44;
+    if (Math.abs(this.camera.fov - targetFov) > 0.04) {
+      this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-5.5 * dt));
       this.camera.updateProjectionMatrix();
     }
 
-    this.desiredCamPos.set(p.x + 1.8, 15.2, p.z + 15.8);
-    this.camera.position.lerp(this.desiredCamPos, Math.min(1, dt * 5.8));
+    const targetLookX = Math.max(-2.0, Math.min(2.0, this.playerVelX * 0.22));
+    const targetLookZ = Math.max(-2.0, Math.min(2.0, this.playerVelZ * 0.22));
+    const lookAlpha = 1 - Math.exp(-5.0 * dt);
+    this.camLookAheadX += (targetLookX - this.camLookAheadX) * lookAlpha;
+    this.camLookAheadZ += (targetLookZ - this.camLookAheadZ) * lookAlpha;
+
+    this.desiredCamPos.set(
+      p.x + 1.8 + this.camLookAheadX * 0.75,
+      15.2 + buildZoomAmount,
+      p.z + 15.8 + this.camLookAheadZ * 0.75 + buildZoomAmount * 0.85,
+    );
+    const camPosAlpha = 1 - Math.exp(-6.8 * dt);
+    this.camera.position.lerp(this.desiredCamPos, camPosAlpha);
 
     const shakeX = this.shakeIntensity > 0 ? (Math.random() - 0.5) * this.shakeIntensity : 0;
     const shakeY = this.shakeIntensity > 0 ? (Math.random() - 0.5) * this.shakeIntensity * 0.7 : 0;
-    this.cameraTarget.set(p.x + shakeX, 0.9 + shakeY, p.z - 1.0);
-    this.camera.lookAt(this.cameraTarget);
+    this.cameraTarget.set(
+      p.x + this.camLookAheadX * 0.55 + shakeX,
+      0.9 + shakeY,
+      p.z - 1.0 + this.camLookAheadZ * 0.55,
+    );
+    if (this.smoothedCamTarget.lengthSq() < 0.001) {
+      this.smoothedCamTarget.copy(this.cameraTarget);
+    } else {
+      this.smoothedCamTarget.lerp(this.cameraTarget, 1 - Math.exp(-10.5 * dt));
+    }
+    this.camera.lookAt(this.smoothedCamTarget);
 
     this.hudEmitAccum += dt;
     if (this.hudEmitAccum >= 0.14) {
@@ -1596,47 +1784,6 @@ export class GameEngine {
     }
   }
 
-  private openDaySummaryNow(): void {
-    const wages = getDailyStaffWages(this.save.unlockedZones);
-    const paidWages = Math.min(this.save.cash, wages);
-    this.save.cash -= paidWages;
-    this.save.totalExpenses += paidWages;
-    const netProfit = Math.round(this.save.dailyRevenue - this.save.dailyExpenses - paidWages);
-
-    this.daySummary = {
-      completedDay: this.save.dayNumber,
-      worldName: getWorldDef(this.save.activeWorldId).name,
-      revenue: Math.round(this.save.dailyRevenue),
-      expenses: Math.round(this.save.dailyExpenses),
-      staffWages: Math.round(paidWages),
-      netProfit,
-      customersServed: this.save.dailyCustomersServed,
-      itemsSold: this.save.dailyItemsSold,
-      perkChoices: rollDailyPerkChoices(this.save.dayNumber),
-    };
-
-    this.phase = 'day_summary';
-    this.clearMovementInput();
-    portalSDK.gameplayStop();
-    this.sound.playLevelUp();
-    this.persistSave();
-    this.emitHUD();
-  }
-
-  private triggerDeliveryRushNow(): void {
-    this.world.spawnDeliveryPallets();
-    this.sound.playCarHorn();
-    this.activeEvent = {
-      type: 'delivery_rush',
-      title: 'DELIVERY TRUCK RUSH!',
-      subtitle: 'Grab 3 Golden Express Pallets in the North Warehouse for +Crates & Bonus Tips!',
-      remainingSec: 25,
-      maxSec: 25,
-    };
-    this.vfx.spawnBurst(-7.4, 1.4, -14.4, 0xfbbf24, 16);
-    this.vfx.spawnFloatingText(-7.4, 2.8, -14.4, 'DELIVERY RUSH!', '#fbbf24');
-  }
-
   private updateTutorialArrow(dt: number): void {
     const step = this.save.tutorialStep;
     if (step >= TUTORIAL_COMPLETE_STEP) {
@@ -1649,8 +1796,15 @@ export class GameEngine {
       return;
     }
     this.tutorialGuide.setVisible(true);
+    let tx = def.targetX;
+    let tz = def.targetZ;
+    // On Step 6/6, point directly to Checkout #1's green cash stack first if cash is waiting!
+    if (step === 5 && (this.world.checkouts[0]?.cashPileAmount ?? 0) > 0) {
+      tx = this.world.checkouts[0].cashPilePos.x;
+      tz = this.world.checkouts[0].cashPilePos.z;
+    }
     const p = this.playerRig.group.position;
-    this.tutorialGuide.update(dt, p.x, p.z, def.targetX, def.targetZ);
+    this.tutorialGuide.update(dt, p.x, p.z, tx, tz);
   }
 
   private advanceTutorialIf(expectedStep: number): void {
@@ -1665,9 +1819,10 @@ export class GameEngine {
       portalSDK.happytime();
       const p = this.playerRig.group.position;
       this.vfx.spawnUnlockCelebration(p.x, 1.0, p.z, 0xfbbf24);
+      this.vfx.spawnConfettiBurst(p.x, 1.8, p.z, 36);
       this.pushNotification(
-        'Starter Guide Complete!',
-        `Opened Starter Chest: +$${TUTORIAL_REWARD_CASH} & +${TUTORIAL_REWARD_XP} XP!`,
+        'GRAND OPENING COMPLETE!',
+        `+$${TUTORIAL_REWARD_CASH} Bonus Chest & 7 Adjacent Mega-Mall Plots Unlocked!`,
         'amber',
       );
     } else {
@@ -1707,10 +1862,7 @@ export class GameEngine {
         this.save.satisfaction = Math.min(100, Math.max(40, this.save.satisfaction + satDelta));
         this.save.reputation = Math.min(1000, this.save.reputation + (isVip ? 16 : 5));
         this.gainXp(isVip ? 28 : 10 + items.length * 2);
-        this.addFever(isVip ? 24 : 14);
-        this.progressChallenge('serve', 1);
-        this.trackQuest('itemsSold', items.length);
-        this.advanceTutorialIf(2);
+        this.advanceTutorialIf(4);
       },
       onCustomerLeftUnhappy: () => {
         this.save.satisfaction = Math.max(40, this.save.satisfaction - 2.2);
@@ -1741,8 +1893,6 @@ export class GameEngine {
         this.save.thievesCaught += 1;
         this.shakeIntensity = 0.55;
         this.gainXp(35);
-        this.addFever(28);
-        this.trackQuest('thievesCaught', 1);
         portalSDK.happytime();
         if (this.activeEvent?.type === 'shoplifter') this.activeEvent = null;
         this.pushNotification('Shoplifter Tackled!', `+$${bounty} Security Bounty!`, 'amber');
@@ -1773,14 +1923,58 @@ export class GameEngine {
     this.save.dailyItemsSold += 2;
     this.save.reputation = Math.min(1000, this.save.reputation + 8);
     this.gainXp(18);
-    this.addFever(16);
-    this.progressChallenge('serve', 1);
-    this.trackQuest('driveThruServed', 1);
-    this.trackQuest('itemsSold', 2);
-    this.advanceTutorialIf(2);
+    this.advanceTutorialIf(4);
   }
 
-  private updatePlayerMovement(dt: number, hasTurbo: boolean): void {
+  public triggerRushHourNow(durationSec = RUSH_HOUR_DURATION_SEC): boolean {
+    const storeOpen =
+      this.save.unlockedZones.includes('dept_grocery') &&
+      this.save.unlockedZones.includes('checkout_1');
+    if (!storeOpen) return false;
+
+    this.rushHourActiveSec = durationSec;
+    this.rushHourMaxSec = durationSec;
+    this.rushHourCooldownSec = RUSH_HOUR_INTERVAL_SEC;
+    this.playerRig.setTurboAura(true);
+    this.shakeIntensity = Math.max(this.shakeIntensity, 0.3);
+
+    if (!this.events.activeThief && this.activeEvent?.type !== 'delivery_rush') {
+      this.activeEvent = {
+        type: 'rush_hour',
+        title: 'RUSH HOUR! 2x SPEED',
+        subtitle: '2x move speed & huge shopper wave incoming!',
+        remainingSec: durationSec,
+        maxSec: durationSec,
+      };
+    }
+
+    this.customers.spawnRushWave(this.save, 3);
+    this.sound.playUnlock();
+    this.playerRig.playEmote('happy_hop', 0.44);
+    const p = this.playerRig.group.position;
+    this.vfx.spawnConfettiBurst(p.x, 1.4, p.z, 22);
+    this.vfx.spawnFloatingText(p.x, 2.7, p.z, 'RUSH HOUR! 2x SPEED!', '#f97316');
+    this.pushNotification('RUSH HOUR!', '2x movement speed & massive customer rush!', 'amber');
+    this.emitHUD();
+    return true;
+  }
+
+  public getCurrentPlayerSpeed(): number {
+    const hasTurbo = this.feverActiveSec > 0 || this.activeBooster?.type === 'turbo_speed';
+    const isRushHour = this.rushHourActiveSec > 0;
+    const petSpeed = getPetBuffs(this.save.equippedPet).speedMult;
+    const perkSpeed = getPerkDef(this.save.activeDailyPerk)?.speedMult ?? 1.0;
+    return getPlayerSpeed(
+      this.save.upgrades.playerSpeed,
+      hasTurbo,
+      petSpeed * perkSpeed,
+      this.ridingScooter,
+      this.dashActiveSec > 0,
+      isRushHour,
+    );
+  }
+
+  private updatePlayerMovement(dt: number, hasTurbo: boolean, isRushHour = false): void {
     let vx = 0;
     let vz = 0;
 
@@ -1797,42 +1991,102 @@ export class GameEngine {
     const len = Math.hypot(vx, vz);
     const petSpeed = getPetBuffs(this.save.equippedPet).speedMult;
     const perkSpeed = getPerkDef(this.save.activeDailyPerk)?.speedMult ?? 1.0;
-    const speed = getPlayerSpeed(
+    const maxSpeed = getPlayerSpeed(
       this.save.upgrades.playerSpeed,
       hasTurbo,
       petSpeed * perkSpeed,
       this.ridingScooter,
       this.dashActiveSec > 0,
+      isRushHour,
     );
-    let actualSpeed = 0;
 
-    if (len > 0.05) {
+    let targetVx = 0;
+    let targetVz = 0;
+    if (len > 0.08) {
       const mag = Math.min(1, len);
-      const nx = vx / len;
-      const nz = vz / len;
-      actualSpeed = speed * mag;
+      // Smooth non-linear analog feel so gentle tilts walk slowly & full press sprints cleanly
+      const smoothMag = mag * (0.65 + 0.35 * mag);
+      targetVx = (vx / len) * maxSpeed * smoothMag;
+      targetVz = (vz / len) * maxSpeed * smoothMag;
+    }
 
+    // Smooth velocity ramping eliminates jerky instant starts/stops
+    const rampRate = len > 0.08 ? 22 : 18;
+    const velAlpha = 1 - Math.exp(-rampRate * dt);
+    this.playerVelX += (targetVx - this.playerVelX) * velAlpha;
+    this.playerVelZ += (targetVz - this.playerVelZ) * velAlpha;
+
+    const actualSpeed = Math.hypot(this.playerVelX, this.playerVelZ);
+    if (actualSpeed < 0.04) {
+      this.playerVelX = 0;
+      this.playerVelZ = 0;
+    }
+
+    if (actualSpeed > 0.05) {
       const pos = this.playerRig.group.position;
-      let nextX = pos.x + nx * actualSpeed * dt;
-      let nextZ = pos.z + nz * actualSpeed * dt;
+      let nextX = pos.x + this.playerVelX * dt;
+      let nextZ = pos.z + this.playerVelZ * dt;
 
       const b = this.world.storeBounds;
       nextX = Math.max(b.minX, Math.min(b.maxX, nextX));
       nextZ = Math.max(b.minZ, Math.min(b.maxZ, nextZ));
 
+      // Two-pass smooth circle-AABB corner gliding so players slide past shelf edges cleanly
       const colliders = this.world.getActiveColliders();
-      for (const box of colliders) {
-        const res = resolveCircleAABB(nextX, nextZ, 0.45, box);
-        nextX = res.x;
-        nextZ = res.z;
+      for (let pass = 0; pass < 2; pass++) {
+        for (const box of colliders) {
+          const res = resolveCircleAABB(nextX, nextZ, 0.43, box);
+          nextX = res.x;
+          nextZ = res.z;
+        }
       }
 
       pos.x = nextX;
       pos.z = nextZ;
-      this.playerRig.faceDirection(nx, nz, dt);
+      this.playerRig.faceDirection(this.playerVelX, this.playerVelZ, dt);
+
+      // Tactile footstep dust puffs, sharp-turn skid puffs & Dash/Rush wind trails!
+      const dirX = this.playerVelX / actualSpeed;
+      const dirZ = this.playerVelZ / actualSpeed;
+      const turnDot = this.prevMoveDirX * dirX + this.prevMoveDirZ * dirZ;
+      if (actualSpeed > 2.4 && (this.prevMoveDirX !== 0 || this.prevMoveDirZ !== 0) && turnDot < 0.25) {
+        this.vfx.spawnFootstepDust(pos.x, pos.z, 3, 0xfef9c3);
+      }
+      this.prevMoveDirX = dirX;
+      this.prevMoveDirZ = dirZ;
+
+      this.footstepAccum += actualSpeed * dt;
+      const stepStride = this.dashActiveSec > 0 || isRushHour ? 1.35 : 2.15;
+      if (this.footstepAccum >= stepStride && actualSpeed > 1.8) {
+        this.footstepAccum = 0;
+        this.vfx.spawnFootstepDust(pos.x - dirX * 0.25, pos.z - dirZ * 0.25, 1, 0xfef3c7);
+      }
+
+      if (this.dashActiveSec > 0 || (isRushHour && actualSpeed > 3.6)) {
+        this.windTrailAccum += dt;
+        const interval = this.dashActiveSec > 0 ? 0.045 : 0.09;
+        if (this.windTrailAccum >= interval) {
+          this.windTrailAccum = 0;
+          this.vfx.spawnDashWindTrail(
+            pos.x,
+            pos.y,
+            pos.z,
+            dirX,
+            dirZ,
+            this.dashActiveSec > 0 ? 0x38bdf8 : 0xfde68a,
+          );
+        }
+      }
+    } else {
+      this.footstepAccum = 0;
     }
 
-    this.playerRig.updateAnimation(dt, actualSpeed, this.playerCarry.length > 0);
+    this.playerRig.setMoodPose(isRushHour && actualSpeed > 0.5 ? 'rush_lean' : 'normal');
+    this.playerRig.updateAnimation(
+      dt,
+      actualSpeed,
+      this.playerCarry.length > 0 || this.playerTrashCarry > 0,
+    );
   }
 
   private updateArtisanStations(dt: number): void {
@@ -1893,9 +2147,120 @@ export class GameEngine {
     }
   }
 
+  public spawnRandomOfferNow(forcedKind?: RandomOfferKind): RandomOfferState {
+    const p = this.playerRig.group.position;
+    const offer = generateRandomOffer(
+      this.save,
+      this.nextRandomOfferId++,
+      p.x,
+      p.z,
+      Math.random,
+      forcedKind,
+    );
+    this.activeRandomOffer = offer;
+    this.world.showRandomOffer(offer);
+    this.sound.playPickup();
+    this.vfx.spawnBurst(offer.x, 0.9, offer.z, 0xfbbf24, 14);
+    this.emitHUD();
+    return offer;
+  }
+
+  public claimRandomOffer(): boolean {
+    if (!this.activeRandomOffer || this.adPaused) return false;
+    const offer = this.activeRandomOffer;
+    if (offer.cost === 0 && portalSDK.isInsideCrazyGames()) {
+      void portalSDK.requestRewardedAd(this.createAdHooks()).then((outcome) => {
+        if (outcome === 'rewarded' && this.activeRandomOffer?.id === offer.id) {
+          this.finalizeRandomOfferClaim(offer);
+        }
+      });
+      return true;
+    }
+    return this.finalizeRandomOfferClaim(offer);
+  }
+
+  private finalizeRandomOfferClaim(offer: RandomOfferState): boolean {
+    const res = applyRandomOfferClaim(this.save, offer);
+    if (!res.claimed) {
+      if (res.reason === 'insufficient_cash') {
+        this.sound.playError();
+        this.pushNotification(res.summaryTitle, res.summaryDetail, 'amber');
+        this.emitHUD();
+      }
+      return false;
+    }
+
+    const p = this.playerRig.group.position;
+    this.activeRandomOffer = null;
+    this.world.hideRandomOffer();
+    this.randomOfferCooldownSec = getRandomOfferCooldownSec();
+
+    if (res.boosterGranted === 'turbo_speed') {
+      this.activeBooster = {
+        type: 'turbo_speed',
+        label: 'TURBO SHOES (+55%)',
+        remainingSec: 22,
+        maxSec: 22,
+      };
+      this.playerRig.setTurboAura(true);
+    } else if (res.boosterGranted === 'mega_carry') {
+      this.activeBooster = {
+        type: 'mega_carry',
+        label: 'SUPER HANDS (+6)',
+        remainingSec: 25,
+        maxSec: 25,
+      };
+      this.playerRig.setTurboAura(true);
+    } else if (res.boosterGranted === 'cash_magnet') {
+      this.activeBooster = {
+        type: 'cash_magnet',
+        label: 'CASH VACUUM',
+        remainingSec: 22,
+        maxSec: 22,
+      };
+    } else if (res.boosterGranted === 'fever_2x') {
+      this.activeBooster = {
+        type: 'fever_2x',
+        label: '2× HAPPY HOUR',
+        remainingSec: 16,
+        maxSec: 16,
+      };
+      this.playerRig.setTurboAura(true);
+    }
+
+    if (res.restockedDepts.length > 0) {
+      this.stockVisualsDirty = true;
+    }
+
+    if (res.upgradedKey === 'storeRemodel') {
+      this.applyWorldVisuals();
+    }
+
+    this.sound.playBoosterPickup();
+    this.vfx.spawnConfettiBurst(offer.x, 1.4, offer.z, 24);
+    this.vfx.spawnFloatingText(p.x, 2.5, p.z, res.summaryTitle.toUpperCase(), offer.accentHex);
+    this.pushNotification(res.summaryTitle, res.summaryDetail, 'amber');
+    this.gainXp(18);
+    this.persistSave();
+    this.emitHUD();
+    return true;
+  }
+
+  public dismissRandomOffer(): void {
+    if (!this.activeRandomOffer) return;
+    this.activeRandomOffer = null;
+    this.world.hideRandomOffer();
+    this.randomOfferCooldownSec = getRandomOfferCooldownSec();
+    this.emitHUD();
+  }
+
   private updatePlayerInteractions(dt: number, fever2x: boolean): void {
     const p = this.playerRig.group.position;
-    const carryCap = getPlayerCarryCapacity(this.save.upgrades.playerCapacity, this.ridingScooter);
+    const carryCap = getPlayerCarryCapacity(
+      this.save.upgrades.playerCapacity,
+      this.ridingScooter,
+      this.activeBooster?.type === 'mega_carry',
+    );
     const hasMagnet = this.feverActiveSec > 0 || this.activeBooster?.type === 'cash_magnet';
     const petMagnet = getPetBuffs(this.save.equippedPet).magnetBonusM;
     const perkMagnet = getPerkDef(this.save.activeDailyPerk)?.magnetBonusM ?? 0;
@@ -1924,7 +2289,7 @@ export class GameEngine {
       }
     }
 
-    // Collect cash towers from all 7 Passive Mall Attractions!
+    // Collect cash towers from Passive Mall Attractions
     for (const gen of this.world.generators.values()) {
       if (!gen.unlocked || gen.cashAmount <= 0) continue;
       if (Math.hypot(p.x - gen.def.cashX, p.z - gen.def.cashZ) < vacuumRadius) {
@@ -1935,70 +2300,26 @@ export class GameEngine {
       }
     }
 
-    // 1B. LOBBY 3D LUCKY PRIZE WHEEL WALK-UP TRIGGER!
-    if (
-      this.prizeWheelCooldownSec <= 0 &&
-      this.prizeWheelWalkCooldown <= 0 &&
-      Math.hypot(p.x - this.world.prizeWheelPos.x, p.z - this.world.prizeWheelPos.z) < 1.85
-    ) {
-      this.prizeWheelWalkCooldown = 5.0;
-      this.callbacks.onPrizeWheelTriggered?.();
-    }
-
-    // 2. EXPRESS DELIVERY RUSH GOLDEN PALLETS PICKUP!
-    for (const pallet of [...this.world.deliveryPallets]) {
-      if (Math.hypot(p.x - pallet.x, p.z - pallet.z) < 1.7) {
-        this.world.collectDeliveryPallet(pallet.id);
-        const worldMult = getWorldMultiplier(this.save.activeWorldId);
-        const expressTip = Math.round(50 * worldMult);
-        this.save.cash += expressTip;
-        this.save.totalRevenue += expressTip;
-        this.save.dailyRevenue += expressTip;
-        this.save.warehouseStock.grocery = (this.save.warehouseStock.grocery ?? 0) + 5;
-        this.save.warehouseStock.beverages = (this.save.warehouseStock.beverages ?? 0) + 3;
-        this.save.deliveryPalletsCollected += 1;
-        this.shakeIntensity = 0.35;
-
-        this.sound.playBoosterPickup();
-        this.vfx.spawnUnlockCelebration(pallet.x, 0.7, pallet.z, 0xfbbf24);
-        this.vfx.spawnFloatingText(pallet.x, 2.3, pallet.z, `+8 CRATES · +$${expressTip}`, '#fbbf24');
-        this.gainXp(18);
-        this.trackQuest('deliveryPallets', 1);
-
-        if (this.world.deliveryPallets.length === 0 && this.activeEvent?.type === 'delivery_rush') {
-          this.activeEvent = null;
-          portalSDK.happytime();
-          this.pushNotification('Delivery Truck Unloaded!', 'All 3 Express Pallets collected!', 'green');
-        }
-      }
-    }
-
-    // 3. MYSTERY BOOSTER CRATE PICKUP
-    if (
-      this.world.mysteryCrate.active &&
-      Math.hypot(p.x - this.world.mysteryCrate.x, p.z - this.world.mysteryCrate.z) < 1.55
-    ) {
-      this.collectMysteryCrate();
-    }
-
     let ringActive = false;
     let ringProgress = 0;
     let ringColor = 0x10b981;
 
-    // 4. EXPRESS DRIVE-THRU WINDOW SERVICE
-    const dtMat = this.world.driveThruServiceMat;
-    if (Math.hypot(p.x - dtMat.x, p.z - dtMat.z) < 1.75) {
-      const scanMult = getCheckoutSpeedMultiplier(this.save.upgrades.checkoutSpeed);
-      const hasTurboLane = this.save.unlockedZones.includes('drivethru_lane2');
-      const rev = this.driveThru.processService(dt, scanMult, this.save, fever2x);
-      const ratio = this.driveThru.getFrontServeRatio(scanMult, hasTurboLane);
-      if (ratio > 0) {
-        ringActive = true;
-        ringProgress = ratio;
-        ringColor = 0x10b981;
-      }
-      if (rev > 0) {
-        this.recordDriveThruSale(rev);
+    // 4. EXPRESS DRIVE-THRU WINDOW SERVICE (only after Drive-Thru built!)
+    if (this.save.unlockedZones.includes('drive_thru')) {
+      const dtMat = this.world.driveThruServiceMat;
+      if (Math.hypot(p.x - dtMat.x, p.z - dtMat.z) < 1.75) {
+        const scanMult = getCheckoutSpeedMultiplier(this.save.upgrades.checkoutSpeed);
+        const hasTurboLane = this.save.unlockedZones.includes('drivethru_lane2');
+        const rev = this.driveThru.processService(dt, scanMult, this.save, fever2x);
+        const ratio = this.driveThru.getFrontServeRatio(scanMult, hasTurboLane);
+        if (ratio > 0) {
+          ringActive = true;
+          ringProgress = ratio;
+          ringColor = 0x10b981;
+        }
+        if (rev > 0) {
+          this.recordDriveThruSale(rev);
+        }
       }
     }
 
@@ -2024,46 +2345,48 @@ export class GameEngine {
       }
     }
 
-    // 6. WAREHOUSE PICKUP
-    for (const [deptId, bay] of this.world.warehouseBays) {
-      if (!bay.group.visible) continue;
-      if ((this.save.warehouseStock[deptId] ?? 0) <= 0) continue;
-      if (Math.hypot(p.x - bay.dept.warehouseX, p.z - bay.dept.warehouseZ) < 1.85) {
-        if (this.playerCarry.length < carryCap) {
-          ringActive = true;
-          ringProgress = Math.max(0.14, this.playerCarry.length / Math.max(1, carryCap));
-          ringColor = bay.dept.accentColor;
-        }
-        if (this.pickupCooldown <= 0 && this.playerCarry.length < carryCap) {
-          this.save.warehouseStock[deptId] -= 1;
-          this.playerCarry.push(deptId);
-          this.syncPlayerCarryVisuals();
-          this.sound.playPickup();
-          this.vfx.spawnFlyingItemArc(
-            bay.dept.warehouseX,
-            0.9,
-            bay.dept.warehouseZ,
-            p.x,
-            1.15,
-            p.z,
-            bay.dept.accentColor,
-            0.22,
-          );
-          if (this.popupTextCooldown <= 0) {
-            this.vfx.spawnFloatingText(
-              p.x,
-              3.25,
-              p.z,
-              `+1 ${bay.dept.shortLabel}`,
-              bay.dept.accentHex,
-            );
-            this.popupTextCooldown = 0.42;
+    // 6. WAREHOUSE PICKUP (only when not carrying trash bags)
+    if (this.playerTrashCarry === 0) {
+      for (const [deptId, bay] of this.world.warehouseBays) {
+        if (!bay.group.visible) continue;
+        if ((this.save.warehouseStock[deptId] ?? 0) <= 0) continue;
+        if (Math.hypot(p.x - bay.dept.warehouseX, p.z - bay.dept.warehouseZ) < 1.85) {
+          if (this.playerCarry.length < carryCap) {
+            ringActive = true;
+            ringProgress = Math.max(0.14, this.playerCarry.length / Math.max(1, carryCap));
+            ringColor = bay.dept.accentColor;
           }
-          this.addFever(4);
-          this.advanceTutorialIf(0);
-          this.pickupCooldown = 0.14;
+          if (this.pickupCooldown <= 0 && this.playerCarry.length < carryCap) {
+            this.save.warehouseStock[deptId] -= 1;
+            this.playerCarry.push(deptId);
+            this.syncPlayerCarryVisuals();
+            this.playerRig.playEmote('catch_pop', 0.16);
+            this.sound.playPickup();
+            this.vfx.spawnFlyingItemArc(
+              bay.dept.warehouseX,
+              0.9,
+              bay.dept.warehouseZ,
+              p.x,
+              1.15,
+              p.z,
+              bay.dept.accentColor,
+              0.22,
+            );
+            if (this.popupTextCooldown <= 0) {
+              this.vfx.spawnFloatingText(
+                p.x,
+                3.25,
+                p.z,
+                `+1 ${bay.dept.shortLabel}`,
+                bay.dept.accentHex,
+              );
+              this.popupTextCooldown = 0.42;
+            }
+            this.advanceTutorialIf(2);
+            this.pickupCooldown = 0.14;
+          }
+          break;
         }
-        break;
       }
     }
 
@@ -2094,7 +2417,6 @@ export class GameEngine {
                 0.26,
               );
               this.vfx.spawnFloatingText(st.machineX, 2.6, st.machineZ, 'COOKING!', '#f97316');
-              this.addFever(8);
               this.restockCooldown = 0.15;
             }
             break;
@@ -2143,10 +2465,7 @@ export class GameEngine {
               this.popupTextCooldown = 0.45;
             }
             this.gainXp(3);
-            this.addFever(6);
-            this.progressChallenge('restock', 1);
-            this.trackQuest('shelvesRestocked', 1);
-            this.advanceTutorialIf(1);
+            this.advanceTutorialIf(3);
             this.restockCooldown = 0.11;
           }
           break;
@@ -2154,36 +2473,123 @@ export class GameEngine {
       }
     }
 
-    // 9. FLOOR SPILL CLEANING
+    // 9. FLOOR SPILL CLEANUP FOR INSTANT CASH TIPS (Funny cartoon slip-spin mop dance!)
     for (const spill of [...this.world.spills]) {
-      if (Math.hypot(p.x - spill.x, p.z - spill.z) < 1.35) {
+      if (Math.hypot(p.x - spill.x, p.z - spill.z) < 1.45) {
         this.world.removeSpill(spill.id);
         this.save.spillsCleaned += 1;
         this.save.cleanliness = Math.min(100, this.save.cleanliness + 14);
+        const tip = getSpillCleanupTip(this.save);
+        this.save.cash += tip;
+        this.save.totalRevenue += tip;
+        this.playerRig.playEmote('mop_spin', 0.56);
         this.sound.playClean();
-        this.vfx.spawnBurst(spill.x, 0.35, spill.z, 0x38bdf8, 12);
-        this.vfx.spawnFloatingText(spill.x, 1.5, spill.z, 'SPARKLING!', '#0ea5e9');
-        this.gainXp(12);
+        this.sound.playCash();
+        this.vfx.spawnBurst(spill.x, 0.35, spill.z, 0x38bdf8, 16);
+        this.vfx.spawnCashSparkle(spill.x, 0.85, spill.z);
+        for (let b = 0; b < 3; b++) {
+          this.vfx.spawnFlyingCashArc(spill.x, 0.4, spill.z, p.x, 1.25, p.z);
+        }
+        this.vfx.spawnFloatingText(spill.x, 1.85, spill.z, `WHOA! +$${tip} TIP!`, '#22c55e');
+        this.gainXp(14);
+        this.emitHUD();
       }
     }
 
-    // 10. PHYSICAL WALK-UP BOOTH MATS
-    if (this.boothCooldown <= 0) {
-      if (Math.hypot(p.x - this.world.upgradeBoothMat.x, p.z - this.world.upgradeBoothMat.z) < 1.1) {
-        this.boothCooldown = 6.0;
-        this.callbacks.onBoothTriggered?.('upgrades');
-      } else if (Math.hypot(p.x - this.world.hrBoothMat.x, p.z - this.world.hrBoothMat.z) < 1.1) {
-        this.boothCooldown = 6.0;
-        this.callbacks.onBoothTriggered?.('staff');
+    // 9B. SHOPPER FLOOR LITTER SCOOP -> WOBBLY TIED TRASH BAG STACK!
+    if (this.playerCarry.length === 0 && this.playerTrashCarry < carryCap) {
+      for (const litter of [...this.world.litterItems]) {
+        if (Math.hypot(p.x - litter.x, p.z - litter.z) < 1.35) {
+          this.world.removeLitter(litter.id);
+          this.playerTrashCarry += 1;
+          this.syncPlayerCarryVisuals();
+          this.playerRig.playEmote('catch_pop', 0.16);
+          this.sound.playLitterScoop();
+          this.vfx.spawnFlyingItemArc(litter.x, 0.25, litter.z, p.x, 1.15, p.z, 0x334155, 0.2);
+          this.vfx.spawnBurst(litter.x, 0.25, litter.z, 0x84cc16, 6);
+          if (this.popupTextCooldown <= 0) {
+            this.vfx.spawnFloatingText(p.x, 3.1, p.z, 'TRASH +1', '#10b981');
+            this.popupTextCooldown = 0.35;
+          }
+          this.emitHUD();
+          break;
+        }
       }
     }
 
-    // 11. WALK-ON EXPANSION & STAFF HIRE PADS
+    // 9C. DUAL-PURPOSE 3D TRASH BINS (Main Hall, Warehouse, Food Court):
+    // Dump unwanted crates OR toss scooped trash bags for instant cash tips!
+    this.trashDumpCooldown = Math.max(0, this.trashDumpCooldown - dt);
+    if (this.playerTrashCarry > 0 || this.playerCarry.length > 0) {
+      for (const bin of this.world.trashBins) {
+        if (!bin.unlocked) continue;
+        if (Math.hypot(p.x - bin.x, p.z - bin.z) < 1.75) {
+          ringActive = true;
+          ringProgress = this.playerTrashCarry > 0 ? 0.92 : 0.72;
+          ringColor = this.playerTrashCarry > 0 ? 0x10b981 : 0xf59e0b;
+
+          if (this.trashDumpCooldown <= 0) {
+            if (this.playerTrashCarry > 0) {
+              this.playerTrashCarry -= 1;
+              this.syncPlayerCarryVisuals();
+              this.world.pulseTrashBin(bin.id);
+              const tip = getLitterCleanupTip(this.save);
+              this.save.cash += tip;
+              this.save.totalRevenue += tip;
+              this.save.trashCleaned += 1;
+              this.save.cleanliness = Math.min(100, this.save.cleanliness + 4.5);
+              this.sound.playTrashDump(true);
+              this.vfx.spawnFlyingItemArc(p.x, 1.25, p.z, bin.x, 1.2, bin.z, 0x1e293b, 0.2);
+              this.vfx.spawnCashSparkle(bin.x, 1.35, bin.z);
+              this.vfx.spawnFlyingCashArc(bin.x, 1.2, bin.z, p.x, 1.3, p.z);
+              this.vfx.spawnFloatingText(bin.x, 2.35, bin.z, `CLEAN +$${tip}!`, '#22c55e');
+              this.gainXp(6);
+              if (this.playerTrashCarry === 0) {
+                this.playerRig.playEmote('happy_hop', 0.36);
+              }
+              this.trashDumpCooldown = 0.11;
+              this.emitHUD();
+            } else if (this.playerCarry.length > 0) {
+              const dumpedDept = this.playerCarry.pop()!;
+              const def = getDepartmentDef(dumpedDept);
+              this.syncPlayerCarryVisuals();
+              this.world.pulseTrashBin(bin.id);
+              this.sound.playTrashDump(false);
+              this.vfx.spawnFlyingItemArc(p.x, 1.25, p.z, bin.x, 1.2, bin.z, def.accentColor, 0.2);
+              this.vfx.spawnBurst(bin.x, 1.25, bin.z, 0x94a3b8, 6);
+              if (this.popupTextCooldown <= 0) {
+                this.vfx.spawnFloatingText(bin.x, 2.35, bin.z, 'DUMPED!', '#f59e0b');
+                this.popupTextCooldown = 0.35;
+              }
+              this.trashDumpCooldown = 0.13;
+              this.emitHUD();
+            }
+          }
+          break;
+        }
+      }
+    }
+
+    // 10. DYNAMIC RANDOM UPGRADE / BOOST PEDESTAL PICKUP (My Perfect Hotel / Pizza Ready style!)
+    if (
+      this.activeRandomOffer &&
+      this.randomOfferWalkCooldown <= 0 &&
+      Math.hypot(p.x - this.activeRandomOffer.x, p.z - this.activeRandomOffer.z) < 1.65
+    ) {
+      this.randomOfferWalkCooldown = 1.8;
+      if (this.claimRandomOffer()) {
+        this.playerRig.playEmote('happy_hop', 0.44);
+      }
+    }
+
+    // 11. WALK-ON EXPANSION & STAFF HIRE PADS (My Perfect Hotel / Pizza Ready cash-stream drain!)
+    let standingPadId: MarketZoneId | null = null;
     for (const pad of this.world.unlockPads.values()) {
       if (!pad.visible) continue;
-      if (Math.hypot(p.x - pad.def.x, p.z - pad.def.z) < 1.55) {
+      if (Math.hypot(p.x - pad.def.x, p.z - pad.def.z) < 1.72) {
+        standingPadId = pad.def.id;
         const paidSoFar = this.save.padProgress[pad.def.id] ?? 0;
-        const drainRate = Math.max(85, pad.def.cost * 0.95);
+        const drainRate = Math.max(45, pad.def.cost * 1.15);
         const res = computeUnlockDrain(this.save.cash, paidSoFar, pad.def.cost, drainRate, dt);
         ringActive = true;
         ringProgress = Math.max(0.08, res.newPaid / Math.max(1, pad.def.cost));
@@ -2193,8 +2599,10 @@ export class GameEngine {
           this.save.totalExpenses += res.deducted;
           this.save.dailyExpenses += res.deducted;
           this.save.padProgress[pad.def.id] = res.newPaid;
-          if (Math.random() < 0.25) {
-            this.vfx.spawnFlyingCashArc(p.x, 1.0, p.z, pad.def.x, 0.2, pad.def.z);
+          if (this.padDrainJuiceCooldown <= 0) {
+            this.padDrainJuiceCooldown = 0.1;
+            this.vfx.spawnFlyingCashArc(p.x, 1.05, p.z, pad.def.x, 0.25, pad.def.z);
+            this.sound.playPickup();
           }
         }
         if (res.completed) {
@@ -2205,6 +2613,7 @@ export class GameEngine {
         break;
       }
     }
+    this.world.setActivePadId(standingPadId);
 
     // Update 3D radial action ring cleanly at the player's feet
     this.actionRing.update(p.x, p.z, ringActive, ringProgress, ringColor, dt);
@@ -2218,14 +2627,16 @@ export class GameEngine {
     const total = amount + bonus;
     this.save.cash += total;
 
+    this.playerRig.playEmote('catch_pop', 0.18);
     this.sound.playCash();
-    for (let i = 0; i < Math.min(5, Math.max(2, Math.ceil(total / 30))); i++) {
+    const billCount = Math.min(7, Math.max(3, Math.ceil(total / 25)));
+    for (let i = 0; i < billCount; i++) {
       this.vfx.spawnFlyingCashArc(
-        fromX + (Math.random() - 0.5) * 0.6,
-        0.5 + i * 0.12,
-        fromZ + (Math.random() - 0.5) * 0.4,
+        fromX + (Math.random() - 0.5) * 0.7,
+        0.45 + i * 0.11,
+        fromZ + (Math.random() - 0.5) * 0.5,
         p.x,
-        1.1,
+        1.15,
         p.z,
       );
     }
@@ -2237,7 +2648,6 @@ export class GameEngine {
       bonus > 0 ? `+$${total} (x${this.comboCount}!)` : `+$${total}`,
       '#22c55e',
     );
-    this.advanceTutorialIf(3);
   }
 
   private spawnMysteryCrateNow(): void {
@@ -2309,16 +2719,19 @@ export class GameEngine {
     const dept = getDepartmentByZoneId(zoneId);
     if (dept) {
       const cap = getShelfCapacity(dept.id, this.save.upgrades.shelfCapacity);
-      this.save.shelfStock[dept.id] = cap;
+      // Keep starter Produce Stand at 2/10 apples so the player immediately practices restocking from Warehouse!
+      this.save.shelfStock[dept.id] = dept.id === 'grocery' ? Math.min(cap, 2) : cap;
       if (!dept.isArtisan) {
-        this.save.warehouseStock[dept.id] = Math.max(this.save.warehouseStock[dept.id] ?? 0, 14);
+        this.save.warehouseStock[dept.id] = Math.max(this.save.warehouseStock[dept.id] ?? 0, 18);
       }
     }
 
     const isWingExpansion = WING_EXPANSION_IDS.includes(zoneId);
-    if (isWingExpansion) {
+    this.playerRig.playEmote('victory_flip', 0.62);
+    this.buildZoomTimer = isWingExpansion ? 1.0 : 0.62;
+    if (isWingExpansion || zoneId === 'checkout_1' || zoneId === 'drive_thru') {
       this.sound.playLevelUp();
-      this.shakeIntensity = 0.6;
+      this.shakeIntensity = 0.55;
     } else {
       this.sound.playUnlock();
       this.shakeIntensity = 0.42;
@@ -2326,22 +2739,30 @@ export class GameEngine {
     portalSDK.happytime();
     if (padDef) {
       this.vfx.spawnUnlockCelebration(padDef.x, 0.5, padDef.z, padDef.accentColor);
-      if (isWingExpansion) {
-        this.vfx.spawnConfettiBurst(padDef.x, 1.8, padDef.z, 34);
+      if (isWingExpansion || zoneId === 'checkout_1' || zoneId === 'drive_thru') {
+        this.vfx.spawnConfettiBurst(padDef.x, 1.8, padDef.z, 30);
       }
       this.vfx.spawnFloatingText(
         padDef.x,
         2.3,
         padDef.z,
-        isWingExpansion ? `NEW WING OPEN!` : `${padDef.label} OPEN!`,
+        isWingExpansion
+          ? `NEW WING OPEN!`
+          : zoneId === 'checkout_1'
+            ? `STORE OPEN!`
+            : `${padDef.label.replace(/^BUILD:\s*/i, '')} OPEN!`,
         padDef.accentHex,
       );
       this.gainXp(padDef.xpReward);
-      const cleanLabel = padDef.label.replace(/^EXPAND:\s*/i, '');
+      const cleanLabel = padDef.label.replace(/^(EXPAND|BUILD):\s*/i, '');
       this.pushNotification(
-        isWingExpansion ? `NEW WING OPEN: ${cleanLabel}!` : `${cleanLabel} Unlocked!`,
+        isWingExpansion
+          ? `NEW WING OPEN: ${cleanLabel}!`
+          : zoneId === 'checkout_1'
+            ? `STORE OPEN! SHOPPERS ARRIVING!`
+            : `${cleanLabel} Built!`,
         padDef.sublabel,
-        isWingExpansion ? 'amber' : 'green',
+        isWingExpansion || zoneId === 'checkout_1' ? 'amber' : 'green',
       );
     }
 
@@ -2350,17 +2771,38 @@ export class GameEngine {
       this.playerRig.setRidingScooter(true);
     }
 
-    this.advanceTutorialIf(4);
+    // Sync world FIRST so newly built Checkout #1 / Produce / Drive-Thru are unlocked before spawning traffic!
     this.syncWorldFromSave();
+
+    if (zoneId === 'dept_grocery') {
+      this.advanceTutorialIf(0);
+    } else if (zoneId === 'checkout_1') {
+      this.customers.spawnInstantCheckoutShopper(this.save);
+      this.customers.spawnInitialShoppers(this.save, 2);
+      this.advanceTutorialIf(1);
+    } else if (zoneId === 'dept_beverages') {
+      this.advanceTutorialIf(5);
+    } else if (zoneId === 'drive_thru') {
+      this.driveThru.spawnInitialCars();
+    }
+
+    this.checkAndAwardMilestones();
     this.persistSave();
     this.emitHUD();
   }
 
   private syncPlayerCarryVisuals(): void {
     const meshes: THREE.Object3D[] = [];
-    const vis = this.playerCarry.slice(0, 7);
-    for (const deptId of vis) {
-      meshes.push(createProductMesh(deptId));
+    if (this.playerTrashCarry > 0) {
+      const count = Math.min(7, this.playerTrashCarry);
+      for (let i = 0; i < count; i++) {
+        meshes.push(createCarriedTrashBagMesh());
+      }
+    } else {
+      const vis = this.playerCarry.slice(0, 7);
+      for (const deptId of vis) {
+        meshes.push(createProductMesh(deptId));
+      }
     }
     this.playerRig.setCarriedVisuals(meshes);
   }
@@ -2371,14 +2813,16 @@ export class GameEngine {
     this.save.xp = res.xp;
     if (res.leveledUp) {
       this.sound.playLevelUp();
+      this.playerRig.playEmote('happy_hop', 0.46);
       portalSDK.happytime();
       const p = this.playerRig.group.position;
       this.vfx.spawnUnlockCelebration(p.x, 1.0, p.z, 0xfbbf24);
       this.pushNotification(
         `Store Level ${this.save.level}!`,
-        '+5% retail & Drive-Thru revenue bonus across all wings!',
+        '+5% retail & Drive-Thru earnings boost!',
         'amber',
       );
+      this.checkAndAwardMilestones();
     }
   }
 
@@ -2540,7 +2984,7 @@ export class GameEngine {
       cleanliness: Math.round(this.save.cleanliness),
       reputation: Math.round(this.save.reputation),
       activeCustomers: this.customers.customers.length,
-      maxCustomerCapacity: this.customers.getMaxCapacity(this.save),
+      maxCustomerCapacity: this.customers.getMaxCapacity(this.save, this.rushHourActiveSec > 0),
       driveThruQueueCount: this.driveThru.getWaitingQueueCount(),
       driveThruServed: this.save.driveThruServed,
       artisanCrafted: this.save.artisanCrafted,
@@ -2549,19 +2993,38 @@ export class GameEngine {
       activeThiefAlert: Boolean(this.events.activeThief),
       deliveryRushActive: this.world.deliveryPallets.length > 0,
       comboCount: this.comboCount,
-      feverPct: Math.round(this.feverPct),
-      feverActiveSec: Number(this.feverActiveSec.toFixed(1)),
+      feverPct: 0,
+      feverActiveSec: 0,
       dashStaminaPct: Math.round(this.dashStamina),
       isDashing: this.dashActiveSec > 0,
       scooterUnlocked: this.save.unlockedZones.includes('vehicle_scooter'),
       ridingScooter: this.ridingScooter,
-      prizeWheelReady: this.prizeWheelCooldownSec <= 0,
-      prizeWheelCooldownSec: Math.ceil(this.prizeWheelCooldownSec),
-      activeChallenge: this.activeChallenge ? { ...this.activeChallenge } : null,
+      prizeWheelReady: false,
+      prizeWheelCooldownSec: 999,
+      activeChallenge: null,
       arcadeCashPending: this.getTotalGeneratorCash(),
       nextExpansion: getNextExpansionHint(this.save),
       expandedWingCount: WING_EXPANSION_IDS.filter((z) => this.save.unlockedZones.includes(z)).length,
       totalExpandableWings: EXPANSION_PLOT_DEFS.length,
+      storeStage: getStoreStageInfo(this.save.unlockedZones),
+      isOnboardingMode:
+        this.save.tutorialStep < TUTORIAL_COMPLETE_STEP &&
+        !this.save.unlockedZones.includes('dept_beverages'),
+      activeRandomOffer: this.activeRandomOffer ? { ...this.activeRandomOffer } : null,
+      rushHourActiveSec: Number(this.rushHourActiveSec.toFixed(1)),
+      rushHourMaxSec: this.rushHourMaxSec,
+      rushHourCooldownSec: Math.max(0, Math.ceil(this.rushHourCooldownSec)),
+      warehouseRefillProgressPct: Math.max(
+        0,
+        Math.min(
+          100,
+          Math.round(
+            ((getWarehouseAutoRefillInterval(this.save) - this.warehouseRefillTimer) /
+              Math.max(0.5, getWarehouseAutoRefillInterval(this.save))) *
+              100,
+          ),
+        ),
+      ),
       dailyRevenue: Math.round(this.save.dailyRevenue),
       dailyExpenses: Math.round(this.save.dailyExpenses),
       dailyNetProfit: Math.round(this.save.dailyRevenue - this.save.dailyExpenses),
@@ -2571,11 +3034,17 @@ export class GameEngine {
       itemsSold: this.save.itemsSold,
       shelvesRestocked: this.save.shelvesRestocked,
       spillsCleaned: this.save.spillsCleaned,
+      trashCleaned: this.save.trashCleaned,
       carryingCount: this.playerCarry.length,
-      carryingCapacity: getPlayerCarryCapacity(this.save.upgrades.playerCapacity, this.ridingScooter),
+      carryingTrashCount: this.playerTrashCarry,
+      carryingCapacity: getPlayerCarryCapacity(
+        this.save.upgrades.playerCapacity,
+        this.ridingScooter,
+        this.activeBooster?.type === 'mega_carry',
+      ),
       carryingTypes: [...this.playerCarry],
       unlockedZones: [...this.save.unlockedZones],
-      unlockedCount: Math.max(0, this.save.unlockedZones.length - 4),
+      unlockedCount: this.save.unlockedZones.length,
       totalUnlockableCount: UNLOCK_PADS.length,
       departments,
       employees,
@@ -2584,7 +3053,7 @@ export class GameEngine {
       unclaimedAchievements,
       dailyObjectives: computeDailyObjectives(this.save),
       inventoryAlerts: computeInventoryAlerts(this.save),
-      currentObjective: getCurrentObjective(this.save, Boolean(this.events.activeThief)),
+      currentObjective: getCurrentObjective(this.save, false),
       activeWorldId: this.save.activeWorldId,
       activeWorldName: worldDef.name,
       activeWorldMultiplier: worldDef.incomeMultiplier,
@@ -2599,12 +3068,12 @@ export class GameEngine {
       tutorialTitle: tutDef?.title ?? null,
       dailyQuests: this.save.dailyQuests.map((q) => ({ ...q })),
       unclaimedQuests,
-      activeDailyPerk: this.save.activeDailyPerk,
-      daySummary: this.daySummary ? { ...this.daySummary } : null,
+      activeDailyPerk: null,
+      daySummary: null,
       activeEvent: this.activeEvent ? { ...this.activeEvent } : null,
       activeBooster: this.activeBooster ? { ...this.activeBooster } : null,
       notification: this.notification ? { ...this.notification } : null,
-      muted: this.save.muted,
+      muted: computeEffectiveMute(this.save.muted, portalSDK.isPlatformMuted()),
       musicEnabled: this.save.musicEnabled,
       joystick: { ...this.joystick },
       miniMap,
@@ -2615,6 +3084,9 @@ export class GameEngine {
 
   public dispose(): void {
     this.disposed = true;
+    this.unsubscribeMute?.();
+    this.unsubscribeMute = null;
+    portalSDK.gameplayStop();
     cancelAnimationFrame(this.rafId);
     window.clearTimeout(this.timerId);
     window.removeEventListener('resize', this.handleResize);

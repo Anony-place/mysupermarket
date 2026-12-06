@@ -11,7 +11,7 @@ interface TitleScreenProps {
 export const TitleScreen: React.FC<TitleScreenProps> = ({ hud, onPlay }) => {
   const [imgFailed, setImgFailed] = useState(false);
   const hasProgress =
-    hud.customersServed > 0 || hud.driveThruServed > 0 || hud.unlockedCount > 0 || hud.dayNumber > 1;
+    hud.customersServed > 0 || hud.driveThruServed > 0 || hud.unlockedCount > 0;
 
   return (
     <div className="pointer-events-auto fixed inset-0 z-30 flex items-center justify-center bg-slate-950/35 p-3 sm:p-6">
@@ -46,7 +46,7 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({ hud, onPlay }) => {
 
         {/* Clean Action Panel */}
         <div className="bg-amber-50/40 px-5 py-4 text-center sm:px-6 sm:py-5">
-          {/* Compact World & Progress Bar */}
+          {/* Compact Stage, World & Star Progress */}
           <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs font-extrabold text-slate-700">
             <span className="inline-flex items-center gap-1">
               <Globe className="h-3.5 w-3.5 text-teal-600" />
@@ -54,10 +54,10 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({ hud, onPlay }) => {
             </span>
             <span className="inline-flex items-center gap-1 text-amber-600">
               <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500" />
-              {hud.starRating.toFixed(1)} Stars
+              {hud.starRating.toFixed(1)}★ · {hud.storeStage.title}
             </span>
             <span className="text-teal-700">
-              {hud.unlockedWorlds.length}/3 Worlds · Day {hud.dayNumber}
+              {hud.unlockedCount}/{hud.totalUnlockableCount} Built
             </span>
           </div>
 
@@ -67,11 +67,11 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({ hud, onPlay }) => {
             style={{ fontFamily: "'Fredoka', sans-serif" }}
           >
             <Play className="h-5 w-5 fill-current" />
-            {hasProgress ? `PLAY · DAY ${hud.dayNumber}` : 'PLAY NOW'}
+            {hasProgress ? `CONTINUE · STAGE ${hud.storeStage.stageNumber}` : 'START FROM ZERO'}
           </button>
 
           <p className="mt-3 text-[11px] font-bold text-slate-500">
-            WASD / Arrows or Drag anywhere to sprint · Stock shelves, serve Drive-Thru &amp; unlock 3 Worlds
+            WASD / Arrows or Drag anywhere · Build from an empty shop into a 7-Plot Mega-Mall Empire
           </p>
         </div>
       </div>

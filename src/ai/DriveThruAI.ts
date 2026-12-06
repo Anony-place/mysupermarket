@@ -129,18 +129,22 @@ export class DriveThruManager {
     });
   }
 
-  public update(dt: number, save: SaveState): void {
+  public update(dt: number, save: SaveState, rushActive = false): void {
+    if (!save.unlockedZones.includes('drive_thru')) return;
     const hasTurboLane = save.unlockedZones.includes('drivethru_lane2');
     const activeQueue = this.cars.filter((c) => c.state !== 'LEAVING');
-    const maxCars = Math.min(4, (hasTurboLane ? 3 : 2) + Math.floor(save.upgrades.storeMarketing / 2));
+    const maxCars = Math.min(
+      5,
+      (hasTurboLane ? 3 : 2) + Math.floor(save.upgrades.storeMarketing / 2) + (rushActive ? 1 : 0),
+    );
 
-    this.spawnTimer -= dt;
+    this.spawnTimer -= dt * (rushActive ? 1.75 : 1.0);
     if (this.spawnTimer <= 0 && activeQueue.length < maxCars) {
       const lastCar = activeQueue[activeQueue.length - 1];
       if (!lastCar || lastCar.z < this.spawnZ - 6.0) {
         this.spawnCar();
         const baseInterval = hasTurboLane ? 3.2 : 5.0;
-        this.spawnTimer = Math.max(1.8, baseInterval - save.upgrades.storeMarketing * 0.4);
+        this.spawnTimer = Math.max(1.5, baseInterval - save.upgrades.storeMarketing * 0.4);
       }
     }
 
@@ -153,7 +157,7 @@ export class DriveThruManager {
       }
     }
 
-    const approachSpeed = hasTurboLane ? 8.5 : 6.4;
+    const approachSpeed = (hasTurboLane ? 8.5 : 6.4) * (rushActive ? 1.25 : 1.0);
     for (let i = this.cars.length - 1; i >= 0; i--) {
       const car = this.cars[i];
       if (car.state === 'APPROACHING') {

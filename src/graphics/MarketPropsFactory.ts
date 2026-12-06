@@ -1880,4 +1880,288 @@ export function createDroneDeliveryHub(): THREE.Group {
   return g;
 }
 
+export type LitterPropVariant = 'cup' | 'wrapper' | 'box';
+
+let cachedTrashBadgeTex: THREE.CanvasTexture | null = null;
+function getTrashBadgeTexture(): THREE.CanvasTexture {
+  if (cachedTrashBadgeTex) return cachedTrashBadgeTex;
+  const canvas = document.createElement('canvas');
+  canvas.width = 160;
+  canvas.height = 160;
+  const ctx = canvas.getContext('2d')!;
+  ctx.fillStyle = '#0f172a';
+  ctx.beginPath();
+  ctx.roundRect(8, 8, 144, 144, 24);
+  ctx.fill();
+  ctx.lineWidth = 6;
+  ctx.strokeStyle = '#e2e8f0';
+  ctx.stroke();
+
+  // Crisp trash-can icon
+  ctx.fillStyle = '#38bdf8';
+  ctx.fillRect(50, 48, 60, 10);
+  ctx.fillRect(68, 36, 24, 12);
+  ctx.beginPath();
+  ctx.moveTo(54, 64);
+  ctx.lineTo(106, 64);
+  ctx.lineTo(98, 114);
+  ctx.lineTo(62, 114);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.strokeStyle = '#0f172a';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(70, 72);
+  ctx.lineTo(72, 106);
+  ctx.moveTo(80, 72);
+  ctx.lineTo(80, 106);
+  ctx.moveTo(90, 72);
+  ctx.lineTo(88, 106);
+  ctx.stroke();
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '900 22px Outfit, system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('TRASH', 80, 134);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  cachedTrashBadgeTex = tex;
+  return tex;
+}
+
+/**
+ * Composite 8-part arcade 3D Trash Bin with spring-hinged flip lid, chrome rim,
+ * crisp front TRASH badge, and state-reactive interactive floor ring.
+ */
+export function createTrashBinModel(): {
+  group: THREE.Group;
+  lidPivot: THREE.Group;
+  ringMat: THREE.MeshBasicMaterial;
+} {
+  const group = new THREE.Group();
+
+  const baseMat = pbrMat(0x1e293b, { roughness: 0.72, metalness: 0.12 });
+  const bodyMat = pbrMat(0x0f766e, { roughness: 0.42, metalness: 0.1 });
+  const ribMat = pbrMat(0x115e59, { roughness: 0.55 });
+  const chromeMat = pbrMat(0xe2e8f0, { roughness: 0.16, metalness: 0.82 });
+  const lidMat = pbrMat(0x334155, { roughness: 0.32, metalness: 0.28 });
+
+  // Grounded rubber base ring (y = 0)
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.5, 0.1, 16), baseMat);
+  base.position.y = 0.05;
+  base.receiveShadow = true;
+  group.add(base);
+
+  // Tapered main bin hull
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.52, 0.43, 1.02, 16), bodyMat);
+  body.position.y = 0.6;
+  body.castShadow = true;
+  body.receiveShadow = true;
+  addInkOutline(body, 1.045);
+  group.add(body);
+
+  // Decorative side structural ribs
+  for (let i = 0; i < 6; i++) {
+    const a = (i / 6) * Math.PI * 2;
+    const rib = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.78, 0.06), ribMat);
+    rib.position.set(Math.cos(a) * 0.47, 0.58, Math.sin(a) * 0.47);
+    rib.rotation.y = -a;
+    group.add(rib);
+  }
+
+  // Dark inner recess so opening the lid looks genuinely deep
+  const inner = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.44, 0.39, 0.08, 16),
+    pbrMat(0x090d16, { roughness: 0.95 }),
+  );
+  inner.position.y = 1.08;
+  group.add(inner);
+
+  // Brushed chrome upper rim
+  const rim = new THREE.Mesh(new THREE.TorusGeometry(0.51, 0.055, 10, 20), chromeMat);
+  rim.rotation.x = Math.PI / 2;
+  rim.position.y = 1.11;
+  group.add(rim);
+
+  // Front crisp TRASH badge plaque
+  const badge = new THREE.Mesh(
+    new THREE.PlaneGeometry(0.52, 0.52),
+    new THREE.MeshBasicMaterial({ map: getTrashBadgeTexture() }),
+  );
+  badge.position.set(0, 0.64, 0.49);
+  badge.rotation.x = -0.07;
+  group.add(badge);
+
+  // Spring-hinged lid pivoted cleanly at rear hinge (z = -0.48, y = 1.13)
+  const lidPivot = new THREE.Group();
+  lidPivot.position.set(0, 1.13, -0.48);
+
+  const lidDome = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.54, 0.16, 16), lidMat);
+  lidDome.position.set(0, 0.08, 0.48);
+  lidDome.castShadow = true;
+  addInkOutline(lidDome, 1.045);
+  lidPivot.add(lidDome);
+
+  const lidHandle = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.06, 0.09), chromeMat);
+  lidHandle.position.set(0, 0.19, 0.66);
+  lidPivot.add(lidHandle);
+
+  group.add(lidPivot);
+
+  // Interactive floor proximity ring (shifts emerald for trash tips, amber for crate dump)
+  const ringMat = new THREE.MeshBasicMaterial({
+    color: 0xe2e8f0,
+    side: THREE.DoubleSide,
+    transparent: true,
+    opacity: 0.55,
+    depthWrite: false,
+  });
+  const ring = new THREE.Mesh(new THREE.RingGeometry(0.85, 1.18, 28), ringMat);
+  ring.rotation.x = -Math.PI / 2;
+  ring.position.y = 0.025;
+  group.add(ring);
+
+  return { group, lidPivot, ringMat };
+}
+
+/**
+ * Composite floor litter props (tipped cup, crumpled takeout wrapper, or open snack box)
+ * with a bright arcade floor halo so players spot and scoop them effortlessly.
+ */
+export function createFloorLitterProp(variant: LitterPropVariant): THREE.Group {
+  const g = new THREE.Group();
+
+  // Subtle glowing lime-amber pickup ring so litter reads cleanly on cream tiles
+  const halo = new THREE.Mesh(
+    new THREE.RingGeometry(0.44, 0.62, 20),
+    new THREE.MeshBasicMaterial({
+      color: 0x84cc16,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.52,
+      depthWrite: false,
+    }),
+  );
+  halo.rotation.x = -Math.PI / 2;
+  halo.position.y = 0.02;
+  g.add(halo);
+
+  if (variant === 'cup') {
+    const cupGroup = new THREE.Group();
+    cupGroup.position.set(0, 0.16, 0);
+    cupGroup.rotation.z = Math.PI * 0.46;
+    cupGroup.rotation.y = 0.6;
+
+    const cup = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.16, 0.11, 0.34, 12),
+      pbrMat(0xf43f5e, { roughness: 0.42 }),
+    );
+    addInkOutline(cup, 1.07);
+    cupGroup.add(cup);
+
+    const sleeve = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.145, 0.13, 0.11, 12),
+      pbrMat(0xfef3c7, { roughness: 0.78 }),
+    );
+    cupGroup.add(sleeve);
+
+    const lid = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.175, 0.175, 0.045, 12),
+      pbrMat(0xf8fafc, { roughness: 0.25 }),
+    );
+    lid.position.y = 0.18;
+    cupGroup.add(lid);
+
+    const straw = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.018, 0.018, 0.22, 6),
+      pbrMat(0x22c55e, { roughness: 0.22 }),
+    );
+    straw.position.set(0.03, 0.26, 0);
+    straw.rotation.z = -0.25;
+    cupGroup.add(straw);
+    g.add(cupGroup);
+  } else if (variant === 'wrapper') {
+    const bag = new THREE.Mesh(
+      new THREE.DodecahedronGeometry(0.24, 0),
+      pbrMat(0xd97706, { roughness: 0.85 }),
+    );
+    bag.scale.set(1.2, 0.68, 0.95);
+    bag.position.set(-0.08, 0.16, 0.04);
+    bag.rotation.set(0.4, 0.8, 0.2);
+    addInkOutline(bag, 1.07);
+    g.add(bag);
+
+    const foil = new THREE.Mesh(
+      new THREE.IcosahedronGeometry(0.14, 0),
+      pbrMat(0xe2e8f0, { roughness: 0.22, metalness: 0.72 }),
+    );
+    foil.position.set(0.19, 0.12, -0.1);
+    g.add(foil);
+
+    const crumb = new THREE.Mesh(
+      new THREE.BoxGeometry(0.18, 0.04, 0.14),
+      pbrMat(0x38bdf8, { roughness: 0.45 }),
+    );
+    crumb.position.set(0.12, 0.04, 0.18);
+    crumb.rotation.y = 0.5;
+    g.add(crumb);
+  } else {
+    // Open mini snack / pizza takeout box
+    const boxMat = pbrMat(0xfef3c7, { roughness: 0.76 });
+    const stripeMat = pbrMat(0xef4444, { roughness: 0.55 });
+    const bottom = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.1, 0.42), boxMat);
+    bottom.position.y = 0.06;
+    bottom.rotation.y = 0.35;
+    addInkOutline(bottom, 1.06);
+    g.add(bottom);
+
+    const lid = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.04, 0.42), boxMat);
+    lid.position.set(-0.08, 0.22, -0.18);
+    lid.rotation.set(-0.75, 0.35, 0.12);
+    g.add(lid);
+
+    const logo = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.05, 0.16), stripeMat);
+    logo.position.set(-0.08, 0.24, -0.18);
+    logo.rotation.set(-0.75, 0.35, 0.12);
+    g.add(logo);
+  }
+
+  return g;
+}
+
+/**
+ * Plump glossy knotted charcoal Trash Bag with bright yellow drawstring tie
+ * for the player's hilarious wobbly trash-cleanup stack!
+ */
+export function createCarriedTrashBagMesh(): THREE.Group {
+  const g = new THREE.Group();
+  const sackMat = pbrMat(0x1e293b, { roughness: 0.28, metalness: 0.12 });
+  const tieMat = pbrMat(0xfacc15, { emissive: 0xca8a04, emissiveIntensity: 0.28, roughness: 0.35 });
+
+  const belly = new THREE.Mesh(new THREE.DodecahedronGeometry(0.24, 1), sackMat);
+  belly.scale.set(1.12, 0.82, 0.96);
+  belly.position.y = 0.11;
+  belly.castShadow = true;
+  addInkOutline(belly, 1.055);
+  g.add(belly);
+
+  const tie = new THREE.Mesh(new THREE.TorusGeometry(0.085, 0.025, 8, 14), tieMat);
+  tie.rotation.x = Math.PI / 2;
+  tie.position.y = 0.27;
+  g.add(tie);
+
+  for (const sx of [-0.07, 0.07]) {
+    const ear = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.11, 6), sackMat);
+    ear.position.set(sx, 0.33, 0);
+    ear.rotation.z = sx < 0 ? 0.45 : -0.45;
+    g.add(ear);
+  }
+
+  return g;
+}
+
+
 

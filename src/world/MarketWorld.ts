@@ -5,6 +5,7 @@ import {
   DepartmentId,
   MarketZoneId,
   PassiveGeneratorId,
+  RandomOfferState,
   ThemeId,
   UnlockPadDef,
   WorldId,
@@ -42,6 +43,7 @@ import {
   createWoodFloorTexture,
 } from '../graphics/TextureFactory';
 import {
+  LitterPropVariant,
   createArcadeCabinet,
   createBakeryOven,
   createBistroDiningSet,
@@ -59,6 +61,7 @@ import {
   createEspressoMachine,
   createExpansionPlotLot,
   createExpressDeliveryPallet,
+  createFloorLitterProp,
   createGelatoCartStation,
   createIndoorPlanter,
   createJuicePress,
@@ -73,6 +76,7 @@ import {
   createSpillDecal,
   createSushiBarStation,
   createTechShowcaseDisplay,
+  createTrashBinModel,
   createValetBooth,
   createVRArenaPod,
   createWarehouseCrate,
@@ -133,7 +137,32 @@ export interface CheckoutLane {
   cashPileAmount: number;
   cashBundleMeshes: THREE.Object3D[];
   scannerLight: THREE.Mesh;
+  laserBeam: THREE.Mesh;
+  laserFlashTimer: number;
+  screenMat: THREE.MeshStandardMaterial;
+  trayPadMat: THREE.MeshBasicMaterial;
   unlocked: boolean;
+}
+
+export interface TrashBinStation {
+  id: 'main_hall' | 'warehouse' | 'food_court';
+  x: number;
+  z: number;
+  group: THREE.Group;
+  lidPivot: THREE.Group;
+  ringMat: THREE.MeshBasicMaterial;
+  lidAngle: number;
+  bounceTimer: number;
+  unlocked: boolean;
+}
+
+export interface FloorLitter {
+  id: number;
+  x: number;
+  z: number;
+  variant: LitterPropVariant;
+  mesh: THREE.Group;
+  stinkTimer: number;
 }
 
 export interface UnlockPadVisual {
@@ -193,6 +222,8 @@ export class MarketWorld {
   public readonly unlockPads = new Map<MarketZoneId, UnlockPadVisual>();
   public readonly generators = new Map<PassiveGeneratorId, PassiveGeneratorVisual>();
   public readonly spills: FloorSpill[] = [];
+  public readonly trashBins: TrashBinStation[] = [];
+  public readonly litterItems: FloorLitter[] = [];
   public readonly deliveryPallets: DeliveryPalletVisual[] = [];
 
   // Express Drive-Thru indoor service zone + giant cash tower!
@@ -203,12 +234,15 @@ export class MarketWorld {
   public driveThruCashAmount = 0;
   private driveThruCashMeshes: THREE.Object3D[] = [];
 
-  // Physical walk-up booths & interactive Mega-Mall attractions
-  public readonly upgradeBoothMat = { x: 9.2, z: -3.2 };
-  public readonly hrBoothMat = { x: 9.2, z: -0.6 };
-  public readonly prizeWheelPos = { x: -5.4, z: 7.4 };
+  // Interactive Mega-Mall lobby attraction & dynamic random upgrade offer pedestal
+  public readonly prizeWheelPos = { x: 1.8, z: 7.6 };
   private prizeWheelDisc?: THREE.Group;
   private fountainJet?: THREE.Mesh;
+  private randomOfferGroup = new THREE.Group();
+  private randomOfferOrb!: THREE.Group;
+  private randomOfferRing!: THREE.Mesh;
+  private randomOfferLabelSprite!: THREE.Sprite;
+  private randomOfferActive = false;
 
   // 7 Physically Expanding Adjacent Plot Wings + Surveyed Plot Lots + Infrastructure Upgrades
   private readonly wingGroups: Record<ExpandableWingKey, THREE.Group> = {
@@ -232,8 +266,11 @@ export class MarketWorld {
   private readonly expandedWings = new Set<ExpandableWingKey>();
   private readonly warehouseLoaderGroup = new THREE.Group();
   private readonly fountainVipGroup = new THREE.Group();
+  private readonly driveThruGroup = new THREE.Group();
   private readonly driveThruTurboGroup = new THREE.Group();
+  private readonly starterServicesGroup = new THREE.Group();
   private readonly popAnimations: { obj: THREE.Object3D; elapsed: number; duration: number }[] = [];
+  private activePadId: MarketZoneId | null = null;
   private hasSyncedOnce = false;
 
   // Mystery Booster Crate
@@ -252,8 +289,10 @@ export class MarketWorld {
   public readonly exitPoint = { x: -1.8, z: 15.6 };
   public readonly vipCurbPoint = { x: -1.8, z: 19.6 };
 
-  private slidingDoorLeft!: THREE.Mesh;
-  private slidingDoorRight!: THREE.Mesh;
+  private slidingDoorLeft!: THREE.Group;
+  private slidingDoorRight!: THREE.Group;
+  private doorSensorMat!: THREE.MeshStandardMaterial;
+  private doorWasOpen = false;
   private deliveryTruck!: THREE.Group;
   private groundMesh!: THREE.Mesh;
   private hallFloorMesh!: THREE.Mesh;
@@ -269,6 +308,7 @@ export class MarketWorld {
   private activeThemeId: ThemeId = 'classic_teal';
   private remodelTier = 0;
   private nextSpillId = 1;
+  private nextLitterId = 1;
   private nextPalletId = 1;
   private doorOpenAmount = 0;
   private elapsed = 0;
@@ -283,6 +323,11 @@ export class MarketWorld {
       this.root.add(this.wingBarriers[key]);
     }
 
+    this.starterServicesGroup.visible = false;
+    this.root.add(this.starterServicesGroup);
+    this.driveThruGroup.visible = false;
+    this.root.add(this.driveThruGroup);
+
     this.buildPlazaArchitecture();
     this.buildAllBiomeScenery();
     this.buildShelvesAndStations();
@@ -290,7 +335,8 @@ export class MarketWorld {
     this.buildCheckouts();
     this.buildDriveThruWing();
     this.buildPassiveGenerators();
-    this.buildWalkUpBooths();
+    this.buildTrashBins();
+    this.buildRandomOfferPedestal();
     this.buildUnlockPads();
 
     // Mystery crate starts hidden until spawned by engine
@@ -544,15 +590,68 @@ export class MarketWorld {
       this.root.add(col);
     }
 
-    // Automatic sliding glass doors at x = -1.8, z = 9.2
-    const doorGeo = new THREE.BoxGeometry(2.1, 1.55, 0.09);
-    const doorMat = pbrMat(0xbae6fd, { transparent: true, opacity: 0.42, roughness: 0.1, metalness: 0.2 });
-    this.slidingDoorLeft = new THREE.Mesh(doorGeo, doorMat);
-    this.slidingDoorLeft.position.set(-2.9, 0.78, 9.2);
+    // Framed automatic sliding glass doors at x = -1.8, z = 9.2 + overhead motion sensor bar!
+    const doorGlassMat = pbrMat(0xbae6fd, {
+      transparent: true,
+      opacity: 0.48,
+      roughness: 0.08,
+      metalness: 0.22,
+    });
+    const doorFrameMat = pbrMat(0x475569, { roughness: 0.25, metalness: 0.72 });
+    const safetyStripeMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.65,
+    });
+    const buildDoorLeaf = (handleSide: number): THREE.Group => {
+      const leaf = new THREE.Group();
+      const pane = new THREE.Mesh(new THREE.BoxGeometry(2.04, 1.56, 0.06), doorGlassMat);
+      leaf.add(pane);
+      const topRail = new THREE.Mesh(new THREE.BoxGeometry(2.12, 0.1, 0.11), doorFrameMat);
+      topRail.position.y = 0.78;
+      leaf.add(topRail);
+      const botRail = new THREE.Mesh(new THREE.BoxGeometry(2.12, 0.14, 0.11), doorFrameMat);
+      botRail.position.y = -0.74;
+      leaf.add(botRail);
+      for (const sx of [-1.03, 1.03]) {
+        const stile = new THREE.Mesh(new THREE.BoxGeometry(0.08, 1.62, 0.11), doorFrameMat);
+        stile.position.x = sx;
+        leaf.add(stile);
+      }
+      const stripe = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.1, 0.075), safetyStripeMat);
+      stripe.position.y = 0.04;
+      leaf.add(stripe);
+      const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.42, 8), doorFrameMat);
+      handle.position.set(handleSide * 0.82, 0.02, 0.09);
+      leaf.add(handle);
+      return leaf;
+    };
+
+    this.slidingDoorLeft = buildDoorLeaf(1);
+    this.slidingDoorLeft.position.set(-2.9, 0.8, 9.2);
     this.root.add(this.slidingDoorLeft);
-    this.slidingDoorRight = new THREE.Mesh(doorGeo, doorMat);
-    this.slidingDoorRight.position.set(-0.7, 0.78, 9.2);
+    this.slidingDoorRight = buildDoorLeaf(-1);
+    this.slidingDoorRight.position.set(-0.7, 0.8, 9.2);
     this.root.add(this.slidingDoorRight);
+
+    // Overhead transom beam & automatic motion-sensor housing with live green/amber LED
+    const headerBar = new THREE.Mesh(new THREE.BoxGeometry(4.85, 0.24, 0.36), doorFrameMat);
+    headerBar.position.set(-1.8, 1.84, 9.2);
+    this.root.add(headerBar);
+    const sensorBox = new THREE.Mesh(
+      new THREE.BoxGeometry(0.74, 0.14, 0.22),
+      pbrMat(0x0f172a, { roughness: 0.35 }),
+    );
+    sensorBox.position.set(-1.8, 1.92, 9.38);
+    this.root.add(sensorBox);
+    this.doorSensorMat = pbrMat(0xfbbf24, {
+      emissive: 0xf59e0b,
+      emissiveIntensity: 0.9,
+      roughness: 0.18,
+    });
+    const sensorLed = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.05, 0.05), this.doorSensorMat);
+    sensorLed.position.set(-1.8, 1.92, 9.5);
+    this.root.add(sensorLed);
 
     for (const gx of [-3.6, 0.0]) {
       const gate = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.35, 0.46), frameMat);
@@ -571,19 +670,7 @@ export class MarketWorld {
       this.root.add(planter);
     }
 
-    // Starter Day-1 Landmarks: Lobby Prize Wheel + Entrance Fountain + Cart Corral + Truck
-    const wheelStand = createLobbyPrizeWheel3D();
-    wheelStand.group.position.set(this.prizeWheelPos.x, 0, this.prizeWheelPos.z);
-    wheelStand.group.rotation.y = 0.28;
-    this.root.add(wheelStand.group);
-    this.prizeWheelDisc = wheelStand.wheelDisc;
-    this.staticColliders.push({
-      minX: this.prizeWheelPos.x - 0.72,
-      maxX: this.prizeWheelPos.x + 0.72,
-      minZ: this.prizeWheelPos.z - 0.52,
-      maxZ: this.prizeWheelPos.z + 0.52,
-    });
-
+    // Entrance Plaza Fountain Landmark
     const fountain = createPlazaFountain();
     fountain.group.position.set(5.5, 0, 14.8);
     this.root.add(fountain.group);
@@ -1710,8 +1797,8 @@ export class MarketWorld {
   }
 
   private buildCheckouts(): void {
-    const laneConfigs: { x: number; z: number; zoneId: MarketZoneId | 'starter' }[] = [
-      { x: 8.2, z: 4.4, zoneId: 'starter' },
+    const laneConfigs: { x: number; z: number; zoneId: MarketZoneId }[] = [
+      { x: 8.2, z: 4.4, zoneId: 'checkout_1' },
       { x: 5.0, z: 4.4, zoneId: 'checkout_2' },
       { x: 1.8, z: 4.4, zoneId: 'checkout_3' },
       { x: -1.4, z: 4.4, zoneId: 'checkout_4' },
@@ -1736,7 +1823,7 @@ export class MarketWorld {
       belt.position.set(-0.18, 0.98, 0);
       group.add(belt);
 
-      // Glowing red barcode scanner window inlaid in counter
+      // Glowing red barcode scanner window inlaid in counter + active scanning laser fan!
       const laser = new THREE.Mesh(
         new THREE.BoxGeometry(0.28, 0.03, 0.22),
         pbrMat(0xef4444, { emissive: 0xef4444, emissiveIntensity: 1.2, roughness: 0.1 }),
@@ -1744,14 +1831,31 @@ export class MarketWorld {
       laser.position.set(-0.18, 1.03, 0.35);
       group.add(laser);
 
+      const laserBeam = new THREE.Mesh(
+        new THREE.ConeGeometry(0.42, 0.72, 4, 1, true),
+        new THREE.MeshBasicMaterial({
+          color: 0xff2e4c,
+          transparent: true,
+          opacity: 0.56,
+          side: THREE.DoubleSide,
+          depthWrite: false,
+        }),
+      );
+      laserBeam.position.set(-0.18, 1.38, 0.35);
+      laserBeam.rotation.x = Math.PI;
+      laserBeam.visible = false;
+      group.add(laserBeam);
+
       const accent = new THREE.Mesh(new THREE.BoxGeometry(1.24, 0.16, 2.76), trimMat);
       accent.position.y = 0.22;
       group.add(accent);
 
-      const screen = new THREE.Mesh(
-        new THREE.BoxGeometry(0.46, 0.36, 0.09),
-        pbrMat(0x0ea5e9, { emissive: 0x0284c7, emissiveIntensity: 0.75, roughness: 0.15 }),
-      );
+      const screenMat = pbrMat(0x0ea5e9, {
+        emissive: 0x0284c7,
+        emissiveIntensity: 0.75,
+        roughness: 0.15,
+      });
+      const screen = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.36, 0.09), screenMat);
       screen.position.set(0.3, 1.34, 0.35);
       screen.rotation.y = -0.35;
       group.add(screen);
@@ -1779,10 +1883,13 @@ export class MarketWorld {
       cashPileAnchor.position.set(1.05, 0.02, 1.48);
       group.add(cashPileAnchor);
 
-      const trayPad = new THREE.Mesh(
-        new THREE.PlaneGeometry(1.35, 1.05),
-        new THREE.MeshBasicMaterial({ color: 0x22c55e, transparent: true, opacity: 0.32 }),
-      );
+      const trayPadMat = new THREE.MeshBasicMaterial({
+        color: 0x22c55e,
+        transparent: true,
+        opacity: 0.32,
+        depthWrite: false,
+      });
+      const trayPad = new THREE.Mesh(new THREE.PlaneGeometry(1.42, 1.12), trayPadMat);
       trayPad.rotation.x = -Math.PI / 2;
       trayPad.position.set(1.05, 0.015, 1.48);
       group.add(trayPad);
@@ -1808,9 +1915,49 @@ export class MarketWorld {
         cashPileAmount: 0,
         cashBundleMeshes: [],
         scannerLight,
-        unlocked: cfg.zoneId === 'starter',
+        laserBeam,
+        laserFlashTimer: 0,
+        screenMat,
+        trayPadMat,
+        unlocked: false,
       });
     });
+  }
+
+  private buildTrashBins(): void {
+    const configs: {
+      id: TrashBinStation['id'];
+      x: number;
+      z: number;
+      rotY: number;
+      parent: THREE.Object3D;
+      unlocked: boolean;
+    }[] = [
+      // Main Hall Trash Bin: crisp & unmistakable near front-right hall concourse
+      { id: 'main_hall', x: 3.8, z: 7.4, rotY: 0, parent: this.root, unlocked: true },
+      // North Warehouse Trash Bin: right beside stock bays so mistaken crates dump in 1 second!
+      { id: 'warehouse', x: 5.8, z: -11.4, rotY: 0, parent: this.root, unlocked: true },
+      // Food Court Trash Bin: unlocks seamlessly with the West Food Court wing
+      { id: 'food_court', x: -24.4, z: 6.4, rotY: 0.2, parent: this.wingGroups.foodcourt, unlocked: false },
+    ];
+
+    for (const cfg of configs) {
+      const { group, lidPivot, ringMat } = createTrashBinModel();
+      group.position.set(cfg.x, 0, cfg.z);
+      group.rotation.y = cfg.rotY;
+      cfg.parent.add(group);
+      this.trashBins.push({
+        id: cfg.id,
+        x: cfg.x,
+        z: cfg.z,
+        group,
+        lidPivot,
+        ringMat,
+        lidAngle: 0,
+        bounceTimer: 0,
+        unlocked: cfg.unlocked,
+      });
+    }
   }
 
   private buildDriveThruWing(): void {
@@ -1868,22 +2015,22 @@ export class MarketWorld {
 
     const windowSill = new THREE.Mesh(new THREE.BoxGeometry(0.85, 1.05, 3.8), trimMat);
     windowSill.position.set(12.2, 0.525, 1.6);
-    this.root.add(windowSill);
+    this.driveThruGroup.add(windowSill);
 
     const windowCanopy = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.22, 4.4), trimMat);
     windowCanopy.position.set(13.2, 3.25, 1.6);
-    this.root.add(windowCanopy);
+    this.driveThruGroup.add(windowCanopy);
 
     // Express Drive-Thru Overhead Arch positioned cleanly at z = 7.4 (South approach!)
     const archMat = pbrMat(0x0f172a, { roughness: 0.35, metalness: 0.45 });
     for (const ax of [12.9, 20.4]) {
       const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.44, 4.4, 0.44), archMat);
       pillar.position.set(ax, 2.2, 7.4);
-      this.root.add(pillar);
+      this.driveThruGroup.add(pillar);
     }
     const archHeader = new THREE.Mesh(new THREE.BoxGeometry(8.2, 1.25, 0.55), trimMat);
     archHeader.position.set(16.65, 4.35, 7.4);
-    this.root.add(archHeader);
+    this.driveThruGroup.add(archHeader);
 
     const archSign = new THREE.Mesh(
       new THREE.PlaneGeometry(7.6, 1.05),
@@ -1892,7 +2039,7 @@ export class MarketWorld {
       }),
     );
     archSign.position.set(16.65, 4.35, 7.7);
-    this.root.add(archSign);
+    this.driveThruGroup.add(archSign);
 
     // Turbo Lane #2 glowing emerald topper on Drive-Thru Arch (drivethru_lane2)
     const turboStrip = new THREE.Mesh(
@@ -1912,10 +2059,10 @@ export class MarketWorld {
     );
     serviceMat.rotation.x = -Math.PI / 2;
     serviceMat.position.set(this.driveThruServiceMat.x, 0.02, this.driveThruServiceMat.z);
-    this.root.add(serviceMat);
+    this.driveThruGroup.add(serviceMat);
 
     this.driveThruCashAnchor.position.set(this.driveThruCashPos.x, 0.02, this.driveThruCashPos.z);
-    this.root.add(this.driveThruCashAnchor);
+    this.driveThruGroup.add(this.driveThruCashAnchor);
 
     const dtCashPad = new THREE.Mesh(
       new THREE.PlaneGeometry(1.5, 1.2),
@@ -1923,7 +2070,7 @@ export class MarketWorld {
     );
     dtCashPad.rotation.x = -Math.PI / 2;
     dtCashPad.position.set(this.driveThruCashPos.x, 0.015, this.driveThruCashPos.z);
-    this.root.add(dtCashPad);
+    this.driveThruGroup.add(dtCashPad);
   }
 
   /**
@@ -2005,26 +2152,111 @@ export class MarketWorld {
     }
   }
 
-  private buildWalkUpBooths(): void {
-    const upgMat = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.3, 1.5),
-      new THREE.MeshBasicMaterial({
-        map: createBoothMatTexture('UPGRADES', 'SPEED · REMODEL', '#f59e0b'),
-      }),
-    );
-    upgMat.rotation.x = -Math.PI / 2;
-    upgMat.position.set(this.upgradeBoothMat.x, 0.02, this.upgradeBoothMat.z);
-    this.root.add(upgMat);
+  private buildRandomOfferPedestal(): void {
+    this.randomOfferGroup.visible = false;
 
-    const hrMat = new THREE.Mesh(
-      new THREE.PlaneGeometry(2.3, 1.5),
+    const ringGeo = new THREE.RingGeometry(0.95, 1.32, 32);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: 0xf59e0b,
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.88,
+    });
+    this.randomOfferRing = new THREE.Mesh(ringGeo, ringMat);
+    this.randomOfferRing.rotation.x = -Math.PI / 2;
+    this.randomOfferRing.position.y = 0.04;
+    this.randomOfferGroup.add(this.randomOfferRing);
+
+    const innerDisc = new THREE.Mesh(
+      new THREE.CircleGeometry(0.95, 28),
       new THREE.MeshBasicMaterial({
-        map: createBoothMatTexture('HR DESK', 'HIRE & MANAGE', '#0ea5e9'),
+        color: 0xfef3c7,
+        transparent: true,
+        opacity: 0.42,
       }),
     );
-    hrMat.rotation.x = -Math.PI / 2;
-    hrMat.position.set(this.hrBoothMat.x, 0.02, this.hrBoothMat.z);
-    this.root.add(hrMat);
+    innerDisc.rotation.x = -Math.PI / 2;
+    innerDisc.position.y = 0.03;
+    this.randomOfferGroup.add(innerDisc);
+
+    // Floating stylized 3D gift / upgrade cube with ribbon & top star
+    this.randomOfferOrb = new THREE.Group();
+    this.randomOfferOrb.position.y = 0.95;
+
+    const box = new THREE.Mesh(
+      new THREE.BoxGeometry(0.76, 0.76, 0.76),
+      new THREE.MeshStandardMaterial({
+        color: 0xf59e0b,
+        roughness: 0.28,
+        metalness: 0.25,
+        emissive: 0xd97706,
+        emissiveIntensity: 0.35,
+      }),
+    );
+    box.castShadow = true;
+    this.randomOfferOrb.add(box);
+
+    const ribbonMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.2,
+      emissive: 0xfef08a,
+      emissiveIntensity: 0.3,
+    });
+    const ribbonA = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.8, 0.16), ribbonMat);
+    const ribbonB = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.8, 0.8), ribbonMat);
+    this.randomOfferOrb.add(ribbonA, ribbonB);
+
+    const star = new THREE.Mesh(
+      new THREE.OctahedronGeometry(0.24, 0),
+      new THREE.MeshStandardMaterial({
+        color: 0xfef08a,
+        emissive: 0xfacc15,
+        emissiveIntensity: 0.8,
+        roughness: 0.15,
+      }),
+    );
+    star.position.y = 0.62;
+    this.randomOfferOrb.add(star);
+
+    this.randomOfferGroup.add(this.randomOfferOrb);
+
+    const labelTex = createPadTexture('FLASH OFFER', 'WALK TO CLAIM', 'FREE!', '#f59e0b', 0);
+    const spriteMat = new THREE.SpriteMaterial({ map: labelTex, transparent: true, depthTest: false });
+    this.randomOfferLabelSprite = new THREE.Sprite(spriteMat);
+    this.randomOfferLabelSprite.scale.set(2.8, 1.3, 1);
+    this.randomOfferLabelSprite.position.set(0, 2.35, 0);
+    this.randomOfferLabelSprite.renderOrder = 22;
+    this.randomOfferGroup.add(this.randomOfferLabelSprite);
+
+    this.root.add(this.randomOfferGroup);
+  }
+
+  public showRandomOffer(offer: RandomOfferState): void {
+    this.randomOfferGroup.position.set(offer.x, 0, offer.z);
+    const ringMat = this.randomOfferRing.material as THREE.MeshBasicMaterial;
+    ringMat.color.set(offer.accentHex);
+
+    const priceLine = offer.cost > 0 ? `$${offer.cost}` : 'FREE!';
+    const newTex = createPadTexture(
+      offer.title.toUpperCase().slice(0, 18),
+      offer.badgeLabel,
+      priceLine,
+      offer.accentHex,
+      0,
+    );
+    const spriteMat = this.randomOfferLabelSprite.material as THREE.SpriteMaterial;
+    if (spriteMat.map) spriteMat.map.dispose();
+    spriteMat.map = newTex;
+    spriteMat.needsUpdate = true;
+
+    this.randomOfferActive = true;
+    this.randomOfferGroup.visible = true;
+    this.triggerPopIn(this.randomOfferGroup);
+  }
+
+  public hideRandomOffer(): void {
+    this.randomOfferActive = false;
+    this.randomOfferGroup.visible = false;
   }
 
   private buildUnlockPads(): void {
@@ -2059,12 +2291,12 @@ export class MarketWorld {
 
     // 1. Sync 7 Physically Expanding Adjacent Plot Wings + Pre-Unlock Construction Lots!
     const wingMap: { key: ExpandableWingKey; zone: MarketZoneId; barrierPrereq?: MarketZoneId }[] = [
-      { key: 'bakery', zone: 'expand_bakery' },
-      { key: 'cafe', zone: 'expand_cafe' },
-      { key: 'coldstorage', zone: 'expand_coldstorage' },
-      { key: 'foodcourt', zone: 'expand_foodcourt', barrierPrereq: 'expand_bakery' },
+      { key: 'bakery', zone: 'expand_bakery', barrierPrereq: 'dept_dairy' },
+      { key: 'cafe', zone: 'expand_cafe', barrierPrereq: 'expand_bakery' },
+      { key: 'coldstorage', zone: 'expand_coldstorage', barrierPrereq: 'expand_bakery' },
+      { key: 'foodcourt', zone: 'expand_foodcourt', barrierPrereq: 'expand_coldstorage' },
       { key: 'garden', zone: 'expand_garden', barrierPrereq: 'expand_cafe' },
-      { key: 'galleria', zone: 'expand_galleria' },
+      { key: 'galleria', zone: 'expand_galleria', barrierPrereq: 'expand_foodcourt' },
       { key: 'electronics', zone: 'expand_electronics', barrierPrereq: 'expand_galleria' },
     ];
     for (const w of wingMap) {
@@ -2150,9 +2382,25 @@ export class MarketWorld {
       this.fountainVipGroup.visible = false;
     }
 
+    const driveThruOpen = unlockedSet.has('drive_thru');
+    if (driveThruOpen && !this.driveThruGroup.visible) {
+      this.driveThruGroup.visible = true;
+      this.triggerPopIn(this.driveThruGroup);
+    } else if (!driveThruOpen) {
+      this.driveThruGroup.visible = false;
+    }
+
+    const servicesOpen = unlockedSet.has('dept_snacks');
+    if (servicesOpen && !this.starterServicesGroup.visible) {
+      this.starterServicesGroup.visible = true;
+      this.triggerPopIn(this.starterServicesGroup);
+    } else if (!servicesOpen) {
+      this.starterServicesGroup.visible = false;
+    }
+
     this.driveThruTurboGroup.visible = unlockedSet.has('drivethru_lane2');
 
-    // 5. Sync Checkouts #1 - #4
+    // 5. Sync Checkouts #1 - #4 (Checkout #1 now builds from zero!)
     for (const lane of this.checkouts) {
       const nowOpen = lane.zoneId === 'starter' || unlockedSet.has(lane.zoneId);
       if (nowOpen && !lane.group.visible) {
@@ -2162,6 +2410,12 @@ export class MarketWorld {
         lane.group.visible = false;
       }
       lane.unlocked = nowOpen;
+    }
+
+    // Sync Food Court Trash Bin unlock status
+    const fcBin = this.trashBins.find((b) => b.id === 'food_court');
+    if (fcBin) {
+      fcBin.unlocked = unlockedSet.has('expand_foodcourt');
     }
 
     // 6. Sync Unlock Pads
@@ -2271,11 +2525,28 @@ export class MarketWorld {
       stack.rotation.y = (idx % 2 === 0 ? 1 : -1) * 0.07;
       anchor.add(stack);
       meshes.push(stack);
+      if (this.hasSyncedOnce) {
+        stack.scale.setScalar(0.08);
+        this.popAnimations.push({ obj: stack, elapsed: 0, duration: 0.28 });
+      }
     }
     while (meshes.length > targetBundles) {
       const removed = meshes.pop()!;
       anchor.remove(removed);
     }
+  }
+
+  public triggerCheckoutScanFlash(laneIndex: number): void {
+    const lane = this.checkouts[laneIndex];
+    if (!lane) return;
+    lane.laserFlashTimer = 0.28;
+    lane.laserBeam.visible = true;
+  }
+
+  public pulseTrashBin(binId: TrashBinStation['id']): void {
+    const bin = this.trashBins.find((b) => b.id === binId);
+    if (!bin) return;
+    bin.bounceTimer = 0.28;
   }
 
   public addCashToCheckout(laneIndex: number, amount: number): void {
@@ -2341,6 +2612,37 @@ export class MarketWorld {
     if (idx === -1) return false;
     this.root.remove(this.spills[idx].mesh);
     this.spills.splice(idx, 1);
+    return true;
+  }
+
+  public spawnLitter(x: number, z: number, variant?: LitterPropVariant): FloorLitter {
+    const variants: LitterPropVariant[] = ['cup', 'wrapper', 'box'];
+    const chosen = variant ?? variants[Math.floor(Math.random() * variants.length)];
+    const mesh = createFloorLitterProp(chosen);
+    mesh.position.set(x, 0.01, z);
+    mesh.rotation.y = Math.random() * Math.PI * 2;
+    this.root.add(mesh);
+    if (this.hasSyncedOnce) {
+      mesh.scale.setScalar(0.1);
+      this.popAnimations.push({ obj: mesh, elapsed: 0, duration: 0.28 });
+    }
+    const item: FloorLitter = {
+      id: this.nextLitterId++,
+      x,
+      z,
+      variant: chosen,
+      mesh,
+      stinkTimer: 0.8 + Math.random() * 1.4,
+    };
+    this.litterItems.push(item);
+    return item;
+  }
+
+  public removeLitter(id: number): boolean {
+    const idx = this.litterItems.findIndex((l) => l.id === id);
+    if (idx === -1) return false;
+    this.root.remove(this.litterItems[idx].mesh);
+    this.litterItems.splice(idx, 1);
     return true;
   }
 
@@ -2450,30 +2752,131 @@ export class MarketWorld {
     return list;
   }
 
-  public update(dt: number, anyoneNearDoor: boolean): void {
+  public setActivePadId(padId: MarketZoneId | null): void {
+    this.activePadId = padId;
+  }
+
+  public getActivePopCount(): number {
+    return this.popAnimations.length;
+  }
+
+  public update(
+    dt: number,
+    anyoneNearDoor: boolean,
+    playerPos?: { x: number; z: number },
+    playerCarryMode: 'empty' | 'crates' | 'trash' = 'empty',
+  ): { doorJustOpened: boolean } {
     this.elapsed += dt;
 
-    // Elastic pop-in spring animations when unlocking wings, stations & generators!
+    // Cartoon elastic squash-and-stretch pop-in spring animations when unlocking wings, stations & generators!
     for (let i = this.popAnimations.length - 1; i >= 0; i--) {
       const anim = this.popAnimations[i];
       anim.elapsed += dt;
-      const t = Math.min(1, anim.elapsed / anim.duration);
-      // Smooth elastic ease-out-back overshoot (0.06 -> 1.07 -> 1.0)
-      const c1 = 1.70158;
-      const c3 = c1 + 1;
-      const eased = 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
-      anim.obj.scale.setScalar(Math.max(0.05, eased));
+      const t = Math.min(1, anim.elapsed / Math.max(0.1, anim.duration));
+      let sx = 1;
+      let sy = 1;
+      if (t < 0.42) {
+        // Spring rocket upward: skinny & tall overshoot!
+        const u = t / 0.42;
+        const ease = 1 - Math.pow(1 - u, 3);
+        sx = 0.05 + ease * 0.85;
+        sy = 0.05 + ease * 1.19;
+      } else if (t < 0.74) {
+        // Bouncy comic squash wide & short!
+        const u = (t - 0.42) / 0.32;
+        const wave = Math.sin(u * Math.PI);
+        sx = 0.9 + u * 0.1 + wave * 0.15;
+        sy = 1.24 - u * 0.24 - wave * 0.14;
+      } else {
+        // Smooth elastic settle into 1.0
+        const u = (t - 0.74) / 0.26;
+        const settle = Math.sin(u * Math.PI) * 0.04;
+        sx = 1 - settle;
+        sy = 1 + settle;
+      }
+      anim.obj.scale.set(Math.max(0.05, sx), Math.max(0.05, sy), Math.max(0.05, sx));
       if (t >= 1) {
-        anim.obj.scale.setScalar(1);
+        anim.obj.scale.set(1, 1, 1);
         this.popAnimations.splice(i, 1);
       }
     }
 
-    // Smooth sliding entrance doors
+    // Smooth framed auto-sliding entrance doors + live overhead sensor LED!
+    const doorJustOpened = anyoneNearDoor && !this.doorWasOpen;
+    this.doorWasOpen = anyoneNearDoor;
     const targetOpen = anyoneNearDoor ? 1 : 0;
-    this.doorOpenAmount += (targetOpen - this.doorOpenAmount) * Math.min(1, dt * 8);
+    this.doorOpenAmount += (targetOpen - this.doorOpenAmount) * Math.min(1, dt * 8.5);
     this.slidingDoorLeft.position.x = -2.9 - this.doorOpenAmount * 1.45;
     this.slidingDoorRight.position.x = -0.7 + this.doorOpenAmount * 1.45;
+    if (this.doorSensorMat) {
+      const activeSensor = anyoneNearDoor || this.doorOpenAmount > 0.25;
+      this.doorSensorMat.color.setHex(activeSensor ? 0x22c55e : 0xfbbf24);
+      this.doorSensorMat.emissive.setHex(activeSensor ? 0x16a34a : 0xd97706);
+      this.doorSensorMat.emissiveIntensity = activeSensor ? 1.55 : 0.65;
+    }
+
+    // Animate Trash Bin hinged spring lids, state-aware floor rings & dump squash bounce!
+    for (const bin of this.trashBins) {
+      if (!bin.unlocked) continue;
+      const dist = playerPos ? Math.hypot(playerPos.x - bin.x, playerPos.z - bin.z) : 99;
+      const near = dist < 2.25;
+      const targetAngle =
+        bin.bounceTimer > 0
+          ? 1.32
+          : near && playerCarryMode !== 'empty'
+            ? 1.24
+            : near
+              ? 0.42
+              : 0;
+      bin.lidAngle += (targetAngle - bin.lidAngle) * Math.min(1, dt * 13);
+      bin.lidPivot.rotation.x = -bin.lidAngle;
+
+      if (bin.bounceTimer > 0) {
+        bin.bounceTimer = Math.max(0, bin.bounceTimer - dt);
+        const u = 1 - bin.bounceTimer / 0.28;
+        const squash = Math.sin(u * Math.PI) * 0.16;
+        bin.group.scale.set(1 + squash, 1 - squash * 0.85, 1 + squash);
+      } else {
+        bin.group.scale.set(1, 1, 1);
+      }
+
+      if (playerCarryMode === 'trash') {
+        bin.ringMat.color.setHex(0x10b981);
+        bin.ringMat.opacity = 0.65 + Math.sin(this.elapsed * 7) * 0.22;
+      } else if (playerCarryMode === 'crates') {
+        bin.ringMat.color.setHex(0xf59e0b);
+        bin.ringMat.opacity = 0.52 + Math.sin(this.elapsed * 5.5) * 0.16;
+      } else {
+        bin.ringMat.color.setHex(0x94a3b8);
+        bin.ringMat.opacity = near ? 0.5 : 0.28;
+      }
+    }
+
+    // Animate Checkout red barcode laser scan fan & pulsing cash tray shimmer!
+    for (const lane of this.checkouts) {
+      if (!lane.unlocked) continue;
+      if (lane.laserFlashTimer > 0) {
+        lane.laserFlashTimer = Math.max(0, lane.laserFlashTimer - dt);
+        const t = lane.laserFlashTimer / 0.28;
+        lane.laserBeam.visible = lane.laserFlashTimer > 0;
+        lane.laserBeam.rotation.y = Math.sin(this.elapsed * 32) * 0.55;
+        lane.laserBeam.scale.set(0.85 + t * 0.35, 0.85 + t * 0.25, 0.85 + t * 0.35);
+        lane.screenMat.emissive.setHex(0x22c55e);
+        lane.screenMat.emissiveIntensity = 1.45;
+      } else {
+        lane.laserBeam.visible = false;
+        lane.screenMat.emissive.setHex(0x0284c7);
+        lane.screenMat.emissiveIntensity = 0.72;
+      }
+
+      if (lane.cashPileAmount > 0) {
+        lane.trayPadMat.color.setHex(0x22c55e);
+        lane.trayPadMat.opacity = 0.45 + Math.sin(this.elapsed * 6.5 + lane.index) * 0.24;
+      } else {
+        lane.trayPadMat.color.setHex(0x22c55e);
+        lane.trayPadMat.opacity = 0.22;
+      }
+    }
 
     // Animate live Bakery Oven glow & Juice Press spinner
     for (const st of this.stations.values()) {
@@ -2516,17 +2919,31 @@ export class MarketWorld {
       p.group.rotation.y = Math.sin(this.elapsed * 2.2 + i) * 0.14;
     }
 
-    // Subtle unlock pad pulse
+    // Tactile unlock pad pulse — snappy pressed bounce while paying cash!
     for (const pad of this.unlockPads.values()) {
       if (pad.visible) {
-        const s = 1 + Math.sin(this.elapsed * 3.5 + pad.def.x) * 0.028;
-        pad.group.scale.set(s, 1, s);
+        if (this.activePadId === pad.def.id) {
+          const bounce = 1.05 + Math.sin(this.elapsed * 18) * 0.035;
+          pad.group.scale.set(bounce, 0.86, bounce);
+        } else {
+          const s = 1 + Math.sin(this.elapsed * 3.5 + pad.def.x) * 0.028;
+          pad.group.scale.set(s, 1, s);
+        }
       }
     }
 
     // Lobby 3D Lucky Prize Wheel slow enticing spin
     if (this.prizeWheelDisc) {
       this.prizeWheelDisc.rotation.z += dt * 0.9;
+    }
+
+    // Dynamic Random Offer Pedestal spin, bob & halo pulse
+    if (this.randomOfferActive && this.randomOfferGroup.visible) {
+      this.randomOfferOrb.rotation.y += dt * 2.1;
+      this.randomOfferOrb.position.y = 0.95 + Math.sin(this.elapsed * 4.4) * 0.16;
+      const ringPulse = 1 + Math.sin(this.elapsed * 5.2) * 0.08;
+      this.randomOfferRing.scale.setScalar(ringPulse);
+      this.randomOfferLabelSprite.position.y = 2.25 + Math.sin(this.elapsed * 3.8) * 0.08;
     }
 
     // Entrance Plaza Fountain shimmering water plume
@@ -2539,5 +2956,6 @@ export class MarketWorld {
     }
 
     void this.activeWorldId;
+    return { doorJustOpened };
   }
 }
