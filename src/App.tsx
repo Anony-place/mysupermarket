@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { GameEngine } from './game/GameEngine';
 import {
+  DepartmentId,
   HUDState,
   MarketZoneId,
   PetId,
+  PriceTier,
   SkinId,
   ThemeId,
   UpgradeKey,
@@ -138,6 +140,26 @@ export function App() {
     void engineRef.current?.triggerRewardedBoost(kind);
   }, []);
 
+  const handleSetPriceTier = useCallback((deptId: DepartmentId, tier: PriceTier) => {
+    engineRef.current?.setDepartmentPriceTier(deptId, tier);
+  }, []);
+
+  const handleOrderWholesale = useCallback((deptId: DepartmentId) => {
+    engineRef.current?.buyWholesaleCrate(deptId);
+  }, []);
+
+  const handleSetSpotlight = useCallback((deptId: DepartmentId | null) => {
+    engineRef.current?.setSpotlightDepartment(deptId);
+  }, []);
+
+  const handleClaimQuest = useCallback((questId: string) => {
+    engineRef.current?.claimQuestById(questId);
+  }, []);
+
+  const handleClaimAchievement = useCallback((achievementId: string) => {
+    engineRef.current?.claimAchievementById(achievementId);
+  }, []);
+
   return (
     <div className="relative h-screen w-screen overflow-hidden select-none bg-sky-100">
       <div ref={containerRef} data-testid="game-canvas-container" className="h-full w-full touch-none" />
@@ -176,6 +198,11 @@ export function App() {
           onBuyOrEquipSkin={handleBuyOrEquipSkin}
           onBuyOrEquipPet={handleBuyOrEquipPet}
           onBuyOrEquipTheme={handleBuyOrEquipTheme}
+          onSetPriceTier={handleSetPriceTier}
+          onOrderWholesale={handleOrderWholesale}
+          onSetSpotlight={handleSetSpotlight}
+          onClaimQuest={handleClaimQuest}
+          onClaimAchievement={handleClaimAchievement}
           onWatchRewardedBoost={handleWatchRewardedBoost}
         />
       )}

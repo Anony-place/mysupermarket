@@ -33,6 +33,13 @@ import {
   pickQueueIdleEmote,
   pickShelfGrabEmote,
 } from '../systems/shopperEmotes';
+import {
+  ActiveMarketTrendState,
+  ShopperArchetype,
+  evaluateBasketComboBonus,
+  evaluateShopperPurchaseDecision,
+  rollShopperArchetype,
+} from '../systems/marketStrategy';
 
 const SHIRT_PALETTE = [0xef4444, 0x3b82f6, 0x10b981, 0xa855f7, 0xf97316, 0xec4899, 0x06b6d4, 0xeab308];
 const PANTS_PALETTE = [0x1e293b, 0x334155, 0x1d4ed8, 0x475569];
@@ -43,11 +50,14 @@ export class MarketCustomer {
   public readonly id: number;
   public readonly rig: CharacterRig;
   public readonly isVip: boolean;
+  public readonly archetype: ShopperArchetype;
   public state: CustomerAIState = 'ENTERING';
   public targetLaneIndex = 0;
   public queueSlot = 0;
   public shoppingList: DepartmentId[] = [];
   public basket: DepartmentId[] = [];
+  public tipMultiplierSum = 1.0;
+  public tipMultiplierSamples = 1;
   public currentTargetDept: DepartmentId | null = null;
   public patienceSec = 36;
   public maxPatienceSec = 36;
@@ -63,26 +73,77 @@ export class MarketCustomer {
   private path: Waypoint2D[] = [];
   private speed: number;
 
-  constructor(id: number, isVip: boolean, spawnX: number, spawnZ: number, shoppingList: DepartmentId[]) {
+  constructor(
+    id: number,
+    isVip: boolean,
+    archetype: ShopperArchetype,
+    spawnX: number,
+    spawnZ: number,
+    shoppingList: DepartmentId[],
+  ) {
     this.id = id;
     this.isVip = isVip;
+    this.archetype = archetype;
     this.shoppingList = [...shoppingList];
-    this.speed = isVip ? 4.35 : 3.45 + Math.random() * 0.65;
-    this.maxPatienceSec = isVip ? 42 : 34;
+    this.speed =
+      archetype === 'vip'
+        ? 4.35
+        : archetype === 'trend'
+          ? 3.85 + Math.random() * 0.55
+          : archetype === 'bulk'
+            ? 3.25 + Math.random() * 0.45
+            : 3.55 + Math.random() * 0.6;
+    this.maxPatienceSec =
+      archetype === 'bulk' ? 44 : archetype === 'vip' ? 38 : archetype === 'bargain' ? 34 : 36;
     this.patienceSec = this.maxPatienceSec;
 
+    const hatStyle =
+      archetype === 'vip'
+        ? 'crown'
+        : archetype === 'bargain'
+          ? 'visor'
+          : archetype === 'trend'
+            ? 'cap'
+            : 'hair';
+    const hatColor =
+      archetype === 'vip'
+        ? 0xfbbf24
+        : archetype === 'bargain'
+          ? 0x10b981
+          : archetype === 'trend'
+            ? 0xec4899
+            : HAIR_PALETTE[id % HAIR_PALETTE.length];
+
     this.rig = new CharacterRig({
-      shirtColor: isVip ? 0xf59e0b : SHIRT_PALETTE[id % SHIRT_PALETTE.length],
+      shirtColor:
+        archetype === 'vip'
+          ? 0xf59e0b
+          : archetype === 'trend'
+            ? 0xa855f7
+            : SHIRT_PALETTE[id % SHIRT_PALETTE.length],
       pantsColor: isVip ? 0x0f172a : PANTS_PALETTE[id % PANTS_PALETTE.length],
       skinColor: SKIN_PALETTE[id % SKIN_PALETTE.length],
-      hatColor: isVip ? 0xfbbf24 : HAIR_PALETTE[id % HAIR_PALETTE.length],
-      hatStyle: isVip ? 'crown' : 'hair',
-      scale: isVip ? 1.08 : 0.96,
+      hatColor,
+      hatStyle,
+      scale: archetype === 'vip' ? 1.08 : archetype === 'bulk' ? 1.02 : 0.96,
     });
     this.rig.group.position.set(spawnX, 0, spawnZ);
-    if (isVip) {
+    if (archetype === 'vip') {
       this.rig.setBubble('VIP 3x!', '#fef3c7', '#b45309');
+    } else if (archetype === 'trend') {
+      this.rig.setBubble('TREND!', '#fae8ff', '#9333ea');
+    } else if (archetype === 'bargain') {
+      this.rig.setBubble('DEALS?', '#dcfce7', '#15803d');
     }
+  }
+
+  public dispose(): void {
+    this.cartItemsGroup.clear();
+    if (this.cartMesh) {
+      this.rig.group.remove(this.cartMesh);
+      this.cartMesh = null;
+    }
+    this.rig.dispose();
   }
 
   public attachCart(): void {
@@ -150,6 +211,7 @@ export interface CustomerCheckoutCallback {
     items: DepartmentId[],
     isVip: boolean,
     satisfactionDelta: number,
+    comboBundleName?: string | null,
   ) => void;
   onCustomerLeftUnhappy: (reason: string) => void;
   onSpillChance: (x: number, z: number) => void;
@@ -163,6 +225,9 @@ export class CustomerManager {
   private readonly sound: SoundEngine;
   private nextId = 1;
   private spawnTimer = 0.5;
+  private maxCapacityCap = 24;
+  private activeTrend: ActiveMarketTrendState | null = null;
+  private readonly laneQueueCounts = [0, 0, 0, 0, 0, 0];
 
   constructor(scene: THREE.Scene, world: MarketWorld, vfx: VFXManager, sound: SoundEngine) {
     this.scene = scene;
@@ -171,15 +236,23 @@ export class CustomerManager {
     this.sound = sound;
   }
 
+  public setMaxCapacityCap(cap: number): void {
+    this.maxCapacityCap = Math.max(8, Math.min(28, Math.floor(cap)));
+  }
+
+  public setActiveTrend(trend: ActiveMarketTrendState | null): void {
+    this.activeTrend = trend;
+  }
+
   public getMaxCapacity(save: SaveState, rushActive = false): number {
     const unlockedDepts = DEPARTMENT_DEFS.filter((d) => save.unlockedZones.includes(d.zoneId)).length;
     const unlockedLanes = this.world.checkouts.filter((l) => l.unlocked).length;
     if (unlockedDepts === 0 || unlockedLanes === 0) return 0;
     const baseCap = Math.min(
-      24,
+      this.maxCapacityCap,
       4 + unlockedDepts * 2 + unlockedLanes * 2 + save.upgrades.storeMarketing * 2,
     );
-    return getRushHourCapacityBonus(baseCap, rushActive);
+    return Math.min(this.maxCapacityCap + 4, getRushHourCapacityBonus(baseCap, rushActive));
   }
 
   public spawnInitialShoppers(save: SaveState, count = 4): void {
@@ -255,9 +328,13 @@ export class CustomerManager {
 
     const vipPerkBonus = getPerkDef(save.activeDailyPerk)?.vipChanceBonus ?? 0;
     const isVip = forceVip || Math.random() < 0.08 + save.upgrades.storeMarketing * 0.025 + vipPerkBonus;
-    const desiredCount = isVip
-      ? Math.min(4, Math.max(2, unlockedDepts.length))
-      : Math.min(3, 1 + Math.floor(Math.random() * Math.min(3, unlockedDepts.length)));
+    const archetype = rollShopperArchetype(isVip, Boolean(this.activeTrend), unlockedDepts.length);
+    const desiredCount =
+      archetype === 'bulk'
+        ? Math.min(5, Math.max(2, unlockedDepts.length + 1))
+        : archetype === 'vip'
+          ? Math.min(4, Math.max(2, unlockedDepts.length))
+          : Math.min(3, 1 + Math.floor(Math.random() * Math.min(3, unlockedDepts.length)));
 
     const list: DepartmentId[] = [];
     for (let i = 0; i < desiredCount; i++) {
@@ -265,7 +342,13 @@ export class CustomerManager {
         const tierMult = PRICE_TIER_CONFIG[save.priceTiers[d.id]].demandMult;
         const stockMult = (save.shelfStock[d.id] ?? 0) > 0 ? 1.5 : 0.3;
         const artisanBonus = d.isArtisan ? 1.35 : 1.0;
-        return tierMult * stockMult * artisanBonus;
+        const isTrending = Boolean(this.activeTrend?.featuredDepts.includes(d.id));
+        const trendMult = isTrending
+          ? (this.activeTrend?.demandMult ?? 1.45) * (archetype === 'trend' ? 1.45 : 1.0)
+          : 1.0;
+        const spotlightMult =
+          save.spotlightDept === d.id ? (archetype === 'bargain' ? 1.95 : 1.65) : 1.0;
+        return tierMult * stockMult * artisanBonus * trendMult * spotlightMult;
       });
       const totalW = weights.reduce((a, b) => a + b, 0);
       let r = Math.random() * totalW;
@@ -282,7 +365,7 @@ export class CustomerManager {
 
     const spawnX = overrideX ?? -3.2 + Math.random() * 2.8;
     const spawnZ = overrideZ ?? 14.5 + Math.random() * 2.5;
-    const customer = new MarketCustomer(this.nextId++, isVip, spawnX, spawnZ, list);
+    const customer = new MarketCustomer(this.nextId++, isVip, archetype, spawnX, spawnZ, list);
     customer.state = 'GRABBING_CART';
     customer.setPathTo(
       this.world.cartCorralPos.x + (Math.random() - 0.5) * 1.1,
@@ -434,27 +517,66 @@ export class CustomerManager {
         if (c.stateTimer <= 0) {
           const deptId = c.currentTargetDept;
           if (deptId && (save.shelfStock[deptId] ?? 0) > 0) {
-            save.shelfStock[deptId] -= 1;
-            c.basket.push(deptId);
-            c.addItemToCartVisual(deptId);
-
-            // Parabolic flying 3D item arc + randomized excited shelf-grab emote!
-            const def = getDepartmentDef(deptId);
-            this.vfx.spawnFlyingItemArc(
-              def.shelfX,
-              1.3,
-              def.shelfZ,
-              c.rig.group.position.x,
-              0.95,
-              c.rig.group.position.z,
-              def.accentColor,
-              0.3,
+            const tier = save.priceTiers[deptId];
+            const isTrending = Boolean(this.activeTrend?.featuredDepts.includes(deptId));
+            const isSpotlight = save.spotlightDept === deptId;
+            const decision = evaluateShopperPurchaseDecision(
+              c.archetype,
+              tier,
+              isTrending,
+              isSpotlight,
             );
-            const grabRoll = pickShelfGrabEmote(rushActive, c.isVip, c.lastEmote);
-            this.applyShopperEmoteRoll(c, grabRoll, 0.95);
 
-            if (Math.random() < 0.045) {
-              callbacks.onSpillChance(c.rig.group.position.x, c.rig.group.position.z);
+            if (!decision.accepted) {
+              // Real price elasticity: shopper balks at overpriced shelf item!
+              c.rig.setMoodPose('rage_shake');
+              c.rig.setAngerBlush(0.55);
+              c.rig.playEmote('startle_jump', 0.34);
+              c.rig.setBubble(decision.bubbleText ?? 'TOO PRICEY!', '#fee2e2', '#b91c1c');
+              c.emoteBubbleLockSec = 1.25;
+              const p = c.rig.group.position;
+              this.vfx.spawnComicIcon(p.x + 0.38, 3.2, p.z - 0.12, 'sweat');
+              this.sound.playEmotePop();
+              callbacks.onCustomerLeftUnhappy('Overpriced item');
+            } else {
+              save.shelfStock[deptId] -= 1;
+              c.basket.push(deptId);
+              c.addItemToCartVisual(deptId);
+              c.tipMultiplierSum += decision.tipMultiplier;
+              c.tipMultiplierSamples += 1;
+
+              // Bargain Hunters / Spotlight deals can trigger an impulse 2nd grab!
+              if (
+                decision.extraGrabChance > 0 &&
+                (save.shelfStock[deptId] ?? 0) > 0 &&
+                c.basket.length < 6 &&
+                Math.random() < decision.extraGrabChance
+              ) {
+                save.shelfStock[deptId] -= 1;
+                c.basket.push(deptId);
+                c.addItemToCartVisual(deptId);
+              }
+
+              const def = getDepartmentDef(deptId);
+              this.vfx.spawnFlyingItemArc(
+                def.shelfX,
+                1.3,
+                def.shelfZ,
+                c.rig.group.position.x,
+                0.95,
+                c.rig.group.position.z,
+                def.accentColor,
+                0.3,
+              );
+              const grabRoll = pickShelfGrabEmote(rushActive, c.isVip, c.lastEmote);
+              if (decision.bubbleText) {
+                grabRoll.bubbleText = decision.bubbleText;
+              }
+              this.applyShopperEmoteRoll(c, grabRoll, 1.0);
+
+              if (Math.random() < 0.045) {
+                callbacks.onSpillChance(c.rig.group.position.x, c.rig.group.position.z);
+              }
             }
           } else {
             c.rig.setMoodPose('rage_shake');
@@ -551,6 +673,7 @@ export class CustomerManager {
         const { arrived } = c.stepMovement(moveDt);
         if (arrived) {
           this.scene.remove(c.rig.group);
+          c.dispose();
           this.customers.splice(i, 1);
         }
       }
@@ -597,6 +720,10 @@ export class CustomerManager {
       for (const item of front.basket) {
         const tier = save.priceTiers[item];
         const plotMult = getDepartmentPlotMultiplier(save, item);
+        const trendPriceMult =
+          this.activeTrend && this.activeTrend.featuredDepts.includes(item)
+            ? this.activeTrend.priceBonusMult
+            : 1.0;
         totalRevenue += getRetailPrice(
           item,
           tier,
@@ -604,11 +731,19 @@ export class CustomerManager {
           front.isVip,
           remodelLevel,
           save.activeWorldId,
-          extraMult * plotMult,
+          extraMult * plotMult * trendPriceMult,
         );
         satDelta += PRICE_TIER_CONFIG[tier].satisfactionDelta;
       }
+
+      // Apply shopper archetype tip bonus & Cross-Aisle Combo Basket Synergy!
+      const avgTipMult = front.tipMultiplierSum / Math.max(1, front.tipMultiplierSamples);
+      const combo = evaluateBasketComboBonus(front.basket);
+      totalRevenue = Math.max(1, Math.round(totalRevenue * avgTipMult * combo.bonusMultiplier));
       if (fever2x) totalRevenue *= 2;
+      if (combo.bundle) {
+        satDelta += 1.4;
+      }
 
       this.sound.playScannerBeep();
       this.sound.playCash();
@@ -618,11 +753,18 @@ export class CustomerManager {
         lane.counterX,
         2.3,
         lane.counterZ,
-        `+$${totalRevenue}`,
-        front.isVip ? '#f59e0b' : '#22c55e',
+        combo.bundle ? `COMBO +$${totalRevenue}!` : `+$${totalRevenue}`,
+        combo.bundle ? '#a855f7' : front.isVip ? '#f59e0b' : '#22c55e',
       );
 
-      callbacks.onSaleCompleted(laneIndex, totalRevenue, [...front.basket], front.isVip, satDelta);
+      callbacks.onSaleCompleted(
+        laneIndex,
+        totalRevenue,
+        [...front.basket],
+        front.isVip,
+        satDelta,
+        combo.bundle?.name ?? null,
+      );
 
       // Clear any impatience blush & launch randomized post-checkout victory spin, flip, or dance!
       front.impatienceStage = 0;
@@ -673,15 +815,20 @@ export class CustomerManager {
       return;
     }
 
-    const openLanes = this.world.checkouts.filter((l) => l.unlocked);
-    let chosenLane = openLanes[0];
+    let chosenLane = this.world.checkouts[0];
     let bestLoad = Infinity;
-    for (const lane of openLanes) {
-      const load = this.customers.filter(
-        (other) =>
+    for (const lane of this.world.checkouts) {
+      if (!lane.unlocked) continue;
+      let load = 0;
+      for (let i = 0; i < this.customers.length; i++) {
+        const other = this.customers[i];
+        if (
           other.targetLaneIndex === lane.index &&
-          (other.state === 'QUEUEING_CHECKOUT' || other.state === 'PAYING'),
-      ).length;
+          (other.state === 'QUEUEING_CHECKOUT' || other.state === 'PAYING')
+        ) {
+          load++;
+        }
+      }
       if (load < bestLoad) {
         bestLoad = load;
         chosenLane = lane;
@@ -696,15 +843,15 @@ export class CustomerManager {
   }
 
   private recomputeQueues(): void {
-    for (const lane of this.world.checkouts) {
-      const queued = this.customers.filter(
-        (c) =>
-          c.targetLaneIndex === lane.index &&
-          (c.state === 'QUEUEING_CHECKOUT' || c.state === 'PAYING'),
-      );
-      queued.forEach((c, idx) => {
-        c.queueSlot = idx;
-      });
+    // Zero-allocation single-pass queue indexing (avoids 240+ array allocations/sec!)
+    this.laneQueueCounts.fill(0);
+    for (let i = 0; i < this.customers.length; i++) {
+      const c = this.customers[i];
+      if (c.state === 'QUEUEING_CHECKOUT' || c.state === 'PAYING') {
+        const idx = c.targetLaneIndex;
+        c.queueSlot = this.laneQueueCounts[idx] ?? 0;
+        this.laneQueueCounts[idx] = c.queueSlot + 1;
+      }
     }
   }
 
@@ -719,6 +866,7 @@ export class CustomerManager {
   public clearAll(): void {
     for (const c of this.customers) {
       this.scene.remove(c.rig.group);
+      c.dispose();
     }
     this.customers.length = 0;
   }

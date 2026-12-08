@@ -53,9 +53,59 @@ export class VFXManager {
   private readonly labels: FloatingLabel[] = [];
   private readonly arcs: FlyingArc[] = [];
   private readonly comicIconTextures = new Map<ComicIconType, THREE.CanvasTexture>();
+  private readonly sharedBasicMats = new Map<string, THREE.MeshBasicMaterial>();
+  private readonly sharedStdMats = new Map<number, THREE.MeshStandardMaterial>();
+  private qualityScale = 1.0;
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
+  }
+
+  public setQualityScale(scale: number): void {
+    this.qualityScale = Math.max(0.4, Math.min(1.0, scale));
+  }
+
+  public getActiveStats(): { particles: number; labels: number; arcs: number } {
+    return {
+      particles: this.particles.length,
+      labels: this.labels.length,
+      arcs: this.arcs.length,
+    };
+  }
+
+  private getBasicMat(
+    colorHex: number,
+    opacity = 1,
+    doubleSide = false,
+    depthWrite = true,
+  ): THREE.MeshBasicMaterial {
+    const key = `${colorHex}|${opacity.toFixed(2)}|${doubleSide ? 1 : 0}|${depthWrite ? 1 : 0}`;
+    let mat = this.sharedBasicMats.get(key);
+    if (!mat) {
+      mat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        transparent: opacity < 1,
+        opacity,
+        side: doubleSide ? THREE.DoubleSide : THREE.FrontSide,
+        depthWrite,
+      });
+      this.sharedBasicMats.set(key, mat);
+    }
+    return mat;
+  }
+
+  private getStdMat(colorHex: number): THREE.MeshStandardMaterial {
+    let mat = this.sharedStdMats.get(colorHex);
+    if (!mat) {
+      mat = new THREE.MeshStandardMaterial({
+        color: colorHex,
+        emissive: colorHex,
+        emissiveIntensity: 0.32,
+        roughness: 0.34,
+      });
+      this.sharedStdMats.set(colorHex, mat);
+    }
+    return mat;
   }
 
   private getComicIconTexture(type: ComicIconType): THREE.CanvasTexture {
@@ -204,13 +254,8 @@ export class VFXManager {
     colorHex: number,
     duration = 0.34,
   ): void {
-    if (this.arcs.length > 42) return;
-    const mat = new THREE.MeshStandardMaterial({
-      color: colorHex,
-      emissive: colorHex,
-      emissiveIntensity: 0.28,
-      roughness: 0.3,
-    });
+    if (this.arcs.length > Math.round(42 * this.qualityScale)) return;
+    const mat = this.getStdMat(colorHex);
     const mesh = new THREE.Mesh(arcBoxGeo, mat);
     mesh.position.set(fromX, fromY, fromZ);
     this.scene.add(mesh);
@@ -243,13 +288,8 @@ export class VFXManager {
     toY: number,
     toZ: number,
   ): void {
-    if (this.arcs.length > 56) return;
-    const mat = new THREE.MeshStandardMaterial({
-      color: 0x22c55e,
-      emissive: 0x16a34a,
-      emissiveIntensity: 0.48,
-      roughness: 0.28,
-    });
+    if (this.arcs.length > Math.round(56 * this.qualityScale)) return;
+    const mat = this.getStdMat(0x22c55e);
     const mesh = new THREE.Mesh(billGeo, mat);
     mesh.position.set(fromX, fromY, fromZ);
     this.scene.add(mesh);
@@ -275,12 +315,8 @@ export class VFXManager {
    * Warm rising steam puffs above the live Bakery Oven & Espresso Cafe!
    */
   public spawnSteamPuff(x: number, y: number, z: number, colorHex = 0xfff7ed): void {
-    if (this.particles.length > 120) return;
-    const mat = new THREE.MeshBasicMaterial({
-      color: colorHex,
-      transparent: true,
-      opacity: 0.65,
-    });
+    if (this.particles.length > Math.round(120 * this.qualityScale)) return;
+    const mat = this.getBasicMat(colorHex, 0.65, false, false);
     const mesh = new THREE.Mesh(steamGeo, mat);
     mesh.position.set(x + (Math.random() - 0.5) * 0.3, y, z + (Math.random() - 0.5) * 0.3);
     this.scene.add(mesh);
@@ -302,14 +338,10 @@ export class VFXManager {
    * Soft cream footstep dust puffs synced to player running stride & sharp turns!
    */
   public spawnFootstepDust(x: number, z: number, count = 1, colorHex = 0xfef3c7): void {
+    const cap = Math.round(145 * this.qualityScale);
+    const mat = this.getBasicMat(colorHex, 0.62, false, false);
     for (let i = 0; i < count; i++) {
-      if (this.particles.length > 145) break;
-      const mat = new THREE.MeshBasicMaterial({
-        color: colorHex,
-        transparent: true,
-        opacity: 0.62,
-        depthWrite: false,
-      });
+      if (this.particles.length > cap) break;
       const mesh = new THREE.Mesh(dustPuffGeo, mat);
       mesh.position.set(
         x + (Math.random() - 0.5) * 0.28,
@@ -342,13 +374,8 @@ export class VFXManager {
     dirZ: number,
     colorHex = 0xe0f2fe,
   ): void {
-    if (this.particles.length > 155) return;
-    const mat = new THREE.MeshBasicMaterial({
-      color: colorHex,
-      transparent: true,
-      opacity: 0.72,
-      depthWrite: false,
-    });
+    if (this.particles.length > Math.round(155 * this.qualityScale)) return;
+    const mat = this.getBasicMat(colorHex, 0.72, false, false);
     const mesh = new THREE.Mesh(windStreakGeo, mat);
     const len = Math.hypot(dirX, dirZ) || 1;
     const nx = dirX / len;
@@ -380,13 +407,8 @@ export class VFXManager {
    * Tiny rising lime stink wisp above dropped floor litter so it's playful & easy to spot.
    */
   public spawnStinkWisp(x: number, z: number): void {
-    if (this.particles.length > 130) return;
-    const mat = new THREE.MeshBasicMaterial({
-      color: 0xa3e635,
-      transparent: true,
-      opacity: 0.52,
-      depthWrite: false,
-    });
+    if (this.particles.length > Math.round(130 * this.qualityScale)) return;
+    const mat = this.getBasicMat(0xa3e635, 0.52, false, false);
     const mesh = new THREE.Mesh(dustPuffGeo, mat);
     mesh.scale.setScalar(0.65);
     mesh.position.set(x + (Math.random() - 0.5) * 0.22, 0.28, z + (Math.random() - 0.5) * 0.22);
@@ -405,17 +427,14 @@ export class VFXManager {
   }
 
   public spawnBurst(x: number, y: number, z: number, colorHex: number, count = 12): void {
-    for (let i = 0; i < count; i++) {
-      if (this.particles.length > 150) break;
-      const mat = new THREE.MeshStandardMaterial({
-        color: colorHex,
-        emissive: colorHex,
-        emissiveIntensity: 0.32,
-        roughness: 0.35,
-      });
+    const cap = Math.round(150 * this.qualityScale);
+    const scaledCount = Math.max(4, Math.round(count * this.qualityScale));
+    const mat = this.getStdMat(colorHex);
+    for (let i = 0; i < scaledCount; i++) {
+      if (this.particles.length > cap) break;
       const mesh = new THREE.Mesh(particleGeo, mat);
       mesh.position.set(x, y, z);
-      const angle = (Math.PI * 2 * i) / count + Math.random() * 0.4;
+      const angle = (Math.PI * 2 * i) / scaledCount + Math.random() * 0.4;
       const speed = 1.8 + Math.random() * 3.1;
       this.scene.add(mesh);
       this.particles.push({
@@ -436,16 +455,15 @@ export class VFXManager {
    * Multi-color fluttering arcade confetti explosion on unlocks, quests, level-ups & VIP sales!
    */
   public spawnConfettiBurst(x: number, y: number, z: number, count = 24): void {
-    for (let i = 0; i < count; i++) {
-      if (this.particles.length > 175) break;
+    const cap = Math.round(175 * this.qualityScale);
+    const scaledCount = Math.max(8, Math.round(count * this.qualityScale));
+    for (let i = 0; i < scaledCount; i++) {
+      if (this.particles.length > cap) break;
       const colorHex = CONFETTI_COLORS[i % CONFETTI_COLORS.length];
-      const mat = new THREE.MeshBasicMaterial({
-        color: colorHex,
-        side: THREE.DoubleSide,
-      });
+      const mat = this.getBasicMat(colorHex, 1, true, true);
       const mesh = new THREE.Mesh(confettiGeo, mat);
       mesh.position.set(x, y, z);
-      const angle = (Math.PI * 2 * i) / count + Math.random() * 0.5;
+      const angle = (Math.PI * 2 * i) / scaledCount + Math.random() * 0.5;
       const speed = 1.6 + Math.random() * 3.4;
       this.scene.add(mesh);
       this.particles.push({
@@ -527,7 +545,6 @@ export class VFXManager {
       a.t += dt / a.duration;
       if (a.t >= 1) {
         this.scene.remove(a.mesh);
-        (a.mesh.material as THREE.Material).dispose();
         this.arcs.splice(i, 1);
         continue;
       }
@@ -549,7 +566,6 @@ export class VFXManager {
       p.life -= dt;
       if (p.life <= 0) {
         this.scene.remove(p.mesh);
-        (p.mesh.material as THREE.Material).dispose();
         this.particles.splice(i, 1);
         continue;
       }
@@ -589,5 +605,24 @@ export class VFXManager {
       }
       l.sprite.material.opacity = Math.min(1, (l.life / l.maxLife) * 1.5);
     }
+  }
+
+  public dispose(): void {
+    for (const a of this.arcs) this.scene.remove(a.mesh);
+    this.arcs.length = 0;
+    for (const p of this.particles) this.scene.remove(p.mesh);
+    this.particles.length = 0;
+    for (const l of this.labels) {
+      this.scene.remove(l.sprite);
+      if (!l.sharedTexture) l.sprite.material.map?.dispose();
+      l.sprite.material.dispose();
+    }
+    this.labels.length = 0;
+    for (const tex of this.comicIconTextures.values()) tex.dispose();
+    this.comicIconTextures.clear();
+    for (const mat of this.sharedBasicMats.values()) mat.dispose();
+    this.sharedBasicMats.clear();
+    for (const mat of this.sharedStdMats.values()) mat.dispose();
+    this.sharedStdMats.clear();
   }
 }

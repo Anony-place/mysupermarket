@@ -718,7 +718,201 @@ test('CrazyGames SDK v3 platform mute priority, midgame ad cooldown, and Cloud S
   assert.equal(sdk.shouldInitCrazyGamesSDK('cdn.example.com', 'https://developer.crazygames.com/', true), true);
   assert.equal(sdk.shouldInitCrazyGamesSDK('localhost', '', false), true);
   assert.equal(sdk.shouldInitCrazyGamesSDK('ais-dev-preview.run.app', 'https://aistudio.google.com/', true), false);
+
+  // 5. CrazyGames SDK v3 adError(error, errorData) canonical parsing (including Basic Launch adsDisabled)
+  assert.equal(sdk.parseCrazyGamesAdErrorCode('error', { code: 'adsDisabled' }), 'adsDisabled');
+  assert.equal(sdk.parseCrazyGamesAdErrorCode({ code: 'adsDisabledBasicLaunch' }), 'adsDisabled');
+  assert.equal(sdk.parseCrazyGamesAdErrorCode('error', { code: 'adblock' }), 'adblock');
+  assert.equal(sdk.parseCrazyGamesAdErrorCode('error', { code: 'unfilled' }), 'unfilled');
+  assert.equal(sdk.parseCrazyGamesAdErrorCode('error', { message: 'adCooldown active' }), 'adCooldown');
+  assert.equal(sdk.parseCrazyGamesAdErrorCode('network_timeout'), 'other');
+
+  // 6. Basic Launch & ad availability matrix never exposes broken rewarded-ad CTAs
+  assert.equal(
+    sdk.computeAdsAvailability({
+      insideCrazyGames: true,
+      adsDisabledByPlatform: false,
+      adblockDetected: false,
+      forcedBasicLaunchFlag: false,
+    }),
+    'available',
+  );
+  assert.equal(
+    sdk.computeAdsAvailability({
+      insideCrazyGames: true,
+      adsDisabledByPlatform: true,
+      adblockDetected: false,
+      forcedBasicLaunchFlag: false,
+    }),
+    'disabled_basic_launch',
+  );
+  assert.equal(
+    sdk.computeAdsAvailability({
+      insideCrazyGames: true,
+      adsDisabledByPlatform: false,
+      adblockDetected: false,
+      forcedBasicLaunchFlag: true,
+    }),
+    'disabled_basic_launch',
+  );
+  assert.equal(
+    sdk.computeAdsAvailability({
+      insideCrazyGames: true,
+      adsDisabledByPlatform: false,
+      adblockDetected: true,
+      forcedBasicLaunchFlag: false,
+    }),
+    'adblock',
+  );
+  assert.equal(
+    sdk.computeAdsAvailability({
+      insideCrazyGames: false,
+      adsDisabledByPlatform: false,
+      adblockDetected: false,
+      forcedBasicLaunchFlag: false,
+    }),
+    'unavailable_external',
+  );
+
+  // 7. Outside CrazyGames, requestRewardedAd MUST return 'disabled' and NEVER auto-grant unearned rewards
+  let adEndCalled = false;
+  const externalRes = await sdk.portalSDK.requestRewardedAd({
+    onAdStart: () => {
+      throw new Error('onAdStart must not fire when ads are unavailable');
+    },
+    onAdEnd: () => {
+      adEndCalled = true;
+    },
+  });
+  assert.equal(externalRes.outcome, 'disabled');
+  assert.equal(externalRes.grantId, undefined);
+  assert.equal(adEndCalled, false);
 });
+
+test('Lossless Cloud Save reconciliation preserves cross-device unlocks, cosmetics, milestones, and new strategy stats', async () => {
+  const eco = await import('./marketEconomy');
+  const sdk = await import('./portalSDK');
+
+  const localSave = createInitialSaveState();
+  localSave.cash = 240;
+  localSave.unlockedZones = ['dept_grocery', 'checkout_1'];
+  localSave.ownedSkins = ['classic', 'chef'];
+  localSave.ownedPets = ['corgi'];
+  localSave.claimedAchievements = ['first_checkout'];
+  localSave.comboBundlesSold = 7;
+  localSave.inspectionsPassed = 3;
+
+  const cloudSave = createInitialSaveState();
+  cloudSave.cash = 950;
+  cloudSave.unlockedZones = ['dept_grocery', 'checkout_1', 'dept_beverages', 'dept_snacks'];
+  cloudSave.customersServed = 32;
+  cloudSave.totalRevenue = 2100;
+  cloudSave.ownedSkins = ['classic', 'royal'];
+  cloudSave.unlockedWorlds = ['suburbs', 'beach'];
+  cloudSave.claimedAchievements = ['drive_thru_king'];
+  cloudSave.comboBundlesSold = 4;
+  cloudSave.inspectionsPassed = 5;
+
+  const preferred = sdk.pickBetterSaveSnapshot(localSave, cloudSave)!;
+  assert.equal(preferred, cloudSave);
+
+  const merged = eco.reconcileSaveSnapshots(localSave, cloudSave, preferred);
+  assert.equal(merged.cash, 950);
+  assert.ok(merged.ownedSkins.includes('chef'));
+  assert.ok(merged.ownedSkins.includes('royal'));
+  assert.ok(merged.ownedPets.includes('corgi'));
+  assert.ok(merged.unlockedWorlds.includes('beach'));
+  assert.ok(merged.claimedAchievements.includes('first_checkout'));
+  assert.ok(merged.claimedAchievements.includes('drive_thru_king'));
+  assert.equal(merged.comboBundlesSold, 7);
+  assert.equal(merged.inspectionsPassed, 5);
+});
+
+test('Phase 3 Supermarket Strategy: Market Trends, Flash Wholesale Discounts, Price Elasticity, Combo Bundles, and Quality Inspections', async () => {
+  const strategy = await import('./marketStrategy');
+
+  // 1. Market Trend selection only picks trends relevant to unlocked aisles and rotates without repeating
+  assert.equal(strategy.pickNextMarketTrend([]), null);
+  const unlocked = ['dept_grocery', 'dept_beverages', 'dept_snacks', 'dept_dairy'];
+  const trend1 = strategy.pickNextMarketTrend(unlocked, null, () => 0.05);
+  assert.ok(trend1);
+  assert.ok(trend1.featuredDepts.length >= 1);
+  const trend2 = strategy.pickNextMarketTrend(unlocked, trend1.id, () => 0.05);
+  assert.ok(trend2);
+  assert.notEqual(trend2.id, trend1.id);
+
+  // 2. Active Market Trend discounts wholesale crate prices and integrates with orderWholesaleCrate
+  const flashTrend = {
+    ...strategy.MARKET_TREND_DEFS[0], // fresh_harvest -> grocery, dairy, flowers (-30%)
+    remainingSec: 60,
+    maxSec: 60,
+  };
+  const pricing = strategy.getEffectiveWholesaleCrateCost('grocery', flashTrend);
+  assert.ok(pricing.discountPct === 0.3);
+  assert.ok(pricing.cost < pricing.baseCost);
+  const nonTrendingPricing = strategy.getEffectiveWholesaleCrateCost('beverages', flashTrend);
+  assert.equal(nonTrendingPricing.discountPct, 0);
+  assert.equal(nonTrendingPricing.cost, nonTrendingPricing.baseCost);
+
+  const save = createInitialSaveState();
+  save.cash = 100;
+  const orderRes = orderWholesaleCrate(save, 'grocery', pricing.cost);
+  assert.equal(orderRes.purchased, true);
+  assert.equal(orderRes.cost, pricing.cost);
+  assert.equal(save.cash, 100 - pricing.cost);
+
+  // 3. Shopper Archetype Price Elasticity: Bargain Hunters reject overpriced Luxury items & grab extra on Deals
+  const bargainReject = strategy.evaluateShopperPurchaseDecision('bargain', 'luxury', false, false, () => 0.1);
+  assert.equal(bargainReject.accepted, false);
+  assert.equal(bargainReject.reason, 'too_expensive');
+  assert.equal(bargainReject.bubbleText, 'TOO PRICEY!');
+
+  const bargainDeal = strategy.evaluateShopperPurchaseDecision('bargain', 'discount', false, false, () => 0.1);
+  assert.equal(bargainDeal.accepted, true);
+  assert.equal(bargainDeal.reason, 'love_deal');
+  assert.ok(bargainDeal.extraGrabChance >= 0.4);
+
+  const trendHit = strategy.evaluateShopperPurchaseDecision('trend', 'standard', true, false, () => 0.5);
+  assert.equal(trendHit.accepted, true);
+  assert.ok(trendHit.tipMultiplier >= 1.25);
+
+  const vipLux = strategy.evaluateShopperPurchaseDecision('vip', 'luxury', false, false, () => 0.5);
+  assert.equal(vipLux.accepted, true);
+  assert.equal(vipLux.reason, 'vip_luxury');
+
+  // 4. Cross-Aisle Combo Basket Synergies award +25% to +35% bonus
+  assert.equal(strategy.evaluateBasketComboBonus(['grocery']).bundle, null);
+  const freshFizzy = strategy.evaluateBasketComboBonus(['grocery', 'beverages']);
+  assert.equal(freshFizzy.bundle?.id, 'fresh_refresh');
+  assert.equal(freshFizzy.bonusMultiplier, 1.25);
+  const feast = strategy.evaluateBasketComboBonus(['pizza', 'gelato', 'grocery']);
+  assert.equal(feast.bundle?.id, 'foodcourt_feast');
+  assert.equal(feast.bonusMultiplier, 1.35);
+
+  // 5. Quality & Freshness Inspection evaluates real cleanliness, shelf stock, and satisfaction
+  const cleanStore = createInitialSaveState();
+  cleanStore.unlockedZones.push('dept_grocery', 'dept_beverages');
+  cleanStore.shelfStock.grocery = 10;
+  cleanStore.shelfStock.beverages = 10;
+  cleanStore.cleanliness = 100;
+  cleanStore.satisfaction = 95;
+  const gradeAPlus = strategy.evaluateQualityInspection(cleanStore, 0, 0);
+  assert.equal(gradeAPlus.grade, 'A+');
+  assert.ok(gradeAPlus.cashBonus > 0);
+  assert.ok(gradeAPlus.reputationDelta > 0);
+
+  const messyStore = createInitialSaveState();
+  messyStore.unlockedZones.push('dept_grocery', 'dept_beverages');
+  messyStore.shelfStock.grocery = 0;
+  messyStore.shelfStock.beverages = 0;
+  messyStore.cleanliness = 58;
+  messyStore.satisfaction = 42;
+  const gradeC = strategy.evaluateQualityInspection(messyStore, 2, 3);
+  assert.equal(gradeC.grade, 'C');
+  assert.equal(gradeC.cashBonus, 0);
+  assert.ok(gradeC.reputationDelta < 0);
+});
+
 
 
 

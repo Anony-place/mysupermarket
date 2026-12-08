@@ -10,6 +10,7 @@ import {
   Sparkles,
   Star,
   Trash2,
+  TrendingUp,
   Volume2,
   VolumeX,
   X,
@@ -48,6 +49,7 @@ export const HUD: React.FC<HUDProps> = ({
   const [mapOpen, setMapOpen] = useState(false);
   const isOnboarding = hud.isOnboardingMode;
   const stage = hud.storeStage;
+  const unclaimedTotal = hud.unclaimedQuests + hud.unclaimedAchievements;
 
   return (
     <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-2.5 sm:p-4">
@@ -158,6 +160,29 @@ export const HUD: React.FC<HUDProps> = ({
                 </div>
               </div>
             )}
+
+            {/* Compact Market Pulse Chip (Post-Opening) */}
+            {!isOnboarding && hud.activeMarketTrend && (
+              <button
+                type="button"
+                data-testid="market-pulse-chip"
+                onClick={() => onOpenOfficeTab('market')}
+                disabled={hud.adBusy}
+                className="hidden cursor-pointer items-center gap-1.5 rounded-2xl border-2 border-slate-900 bg-white px-2.5 py-1.5 text-left shadow-[0_3px_0_#0f172a] transition hover:bg-teal-50 active:translate-y-0.5 md:flex"
+              >
+                <TrendingUp className="h-4 w-4 shrink-0 text-teal-600" />
+                <div className="max-w-[138px]">
+                  <div className="truncate text-[10px] font-black leading-none text-slate-900">
+                    {hud.activeMarketTrend.title}
+                  </div>
+                  <div className="mt-0.5 flex items-center gap-1 text-[9px] font-extrabold text-teal-700">
+                    <span>-{Math.round(hud.activeMarketTrend.wholesaleDiscountPct * 100)}% CRATES</span>
+                    <span>·</span>
+                    <span className="tabular-nums">{Math.ceil(hud.activeMarketTrend.remainingSec)}s</span>
+                  </div>
+                </div>
+              </button>
+            )}
           </div>
 
           {/* Top-Right: Minimal Controls (Store Menu, Optional Map Toggle, Audio, Pause) */}
@@ -166,12 +191,19 @@ export const HUD: React.FC<HUDProps> = ({
               <>
                 <button
                   type="button"
-                  onClick={() => onOpenOfficeTab('plots')}
+                  data-testid="open-store-btn"
+                  disabled={hud.adBusy}
+                  onClick={() => onOpenOfficeTab(unclaimedTotal > 0 ? 'market' : 'market')}
                   aria-label="Open Store Menu"
-                  className="flex h-10 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-2xl border-2 border-slate-900 bg-slate-900 px-3 text-xs font-black text-white shadow-[0_3px_0_#020617] transition hover:bg-slate-800 active:translate-y-0.5"
+                  className="relative flex h-10 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-2xl border-2 border-slate-900 bg-slate-900 px-3 text-xs font-black text-white shadow-[0_3px_0_#020617] transition hover:bg-slate-800 active:translate-y-0.5 disabled:opacity-60"
                 >
                   <Briefcase className="h-4 w-4 text-amber-400" />
                   <span className="hidden sm:inline">STORE</span>
+                  {unclaimedTotal > 0 && (
+                    <span className="flex h-4 min-w-[16px] items-center justify-center rounded-md bg-amber-400 px-1 text-[10px] font-black text-slate-950">
+                      {unclaimedTotal}
+                    </span>
+                  )}
                 </button>
 
                 <button
@@ -377,8 +409,9 @@ export const HUD: React.FC<HUDProps> = ({
             <button
               type="button"
               onClick={onToggleScooter}
+              disabled={hud.adBusy}
               aria-label="Toggle Electric Scooter"
-              className={`flex h-11 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-2xl border-2 border-slate-900 px-3 text-xs font-black shadow-[0_3px_0_#0f172a] transition active:translate-y-0.5 ${
+              className={`flex h-11 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-2xl border-2 border-slate-900 px-3 text-xs font-black shadow-[0_3px_0_#0f172a] transition active:translate-y-0.5 disabled:opacity-60 ${
                 hud.ridingScooter ? 'bg-amber-400 text-slate-950' : 'bg-white text-slate-900'
               }`}
             >
@@ -390,7 +423,7 @@ export const HUD: React.FC<HUDProps> = ({
           <button
             type="button"
             onClick={onTriggerDash}
-            disabled={hud.dashStaminaPct < 35}
+            disabled={hud.dashStaminaPct < 35 || hud.adBusy}
             aria-label="Turbo Dash (Spacebar)"
             className={`flex h-11 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-2xl border-2 border-slate-900 px-3 text-xs font-black shadow-[0_3px_0_#0f172a] transition active:translate-y-0.5 ${
               hud.isDashing

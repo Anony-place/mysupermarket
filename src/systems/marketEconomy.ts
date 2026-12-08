@@ -1774,6 +1774,9 @@ export function createInitialSaveState(): SaveState {
     dailyQuests: createInitialDailyQuests(1),
     questCounter: 2,
     activeDailyPerk: null,
+    spotlightDept: null,
+    comboBundlesSold: 0,
+    inspectionsPassed: 0,
     muted: false,
     musicEnabled: true,
   };
@@ -2000,10 +2003,14 @@ export function getWholesaleCrateCost(deptId: DepartmentId): number {
 export function orderWholesaleCrate(
   save: SaveState,
   deptId: DepartmentId,
+  overrideCost?: number,
 ): { purchased: boolean; cost: number; unitsAdded: number } {
   const def = getDepartmentDef(deptId);
   const targetDept = def.isArtisan && def.inputDept ? def.inputDept : deptId;
-  const cost = getWholesaleCrateCost(targetDept);
+  const cost =
+    typeof overrideCost === 'number' && Number.isFinite(overrideCost) && overrideCost > 0
+      ? Math.round(overrideCost)
+      : getWholesaleCrateCost(targetDept);
   const batch = getDepartmentDef(targetDept).crateBatchSize;
   if (save.cash < cost) {
     return { purchased: false, cost, unitsAdded: 0 };
@@ -2599,7 +2606,44 @@ export function sanitizeSaveState(raw: unknown): SaveState {
     dailyQuests,
     questCounter: Math.floor(clampNonNeg(obj.questCounter, 2)),
     activeDailyPerk: obj.activeDailyPerk ?? null,
+    spotlightDept:
+      obj.spotlightDept && DEPARTMENT_DEFS.some((d) => d.id === obj.spotlightDept)
+        ? obj.spotlightDept
+        : null,
+    comboBundlesSold: Math.floor(clampNonNeg(obj.comboBundlesSold, 0)),
+    inspectionsPassed: Math.floor(clampNonNeg(obj.inspectionsPassed, 0)),
     muted: Boolean(obj.muted),
     musicEnabled: obj.musicEnabled === undefined ? true : Boolean(obj.musicEnabled),
+  };
+}
+
+/**
+ * Lossless Cloud <-> Local save reconciliation:
+ * Keeps the higher-progression primary snapshot while preserving monotonic unlocks
+ * (worlds, cosmetics, achievements, milestones) from both snapshots so progress is never lost.
+ */
+export function reconcileSaveSnapshots(
+  localSave: SaveState,
+  cloudSave: SaveState,
+  preferred: SaveState,
+): SaveState {
+  const other = preferred === localSave ? cloudSave : localSave;
+  return {
+    ...preferred,
+    unlockedWorlds: Array.from(new Set([...preferred.unlockedWorlds, ...other.unlockedWorlds])),
+    ownedSkins: Array.from(new Set([...preferred.ownedSkins, ...other.ownedSkins])),
+    ownedPets: Array.from(new Set([...preferred.ownedPets, ...other.ownedPets])),
+    ownedThemes: Array.from(new Set([...preferred.ownedThemes, ...other.ownedThemes])),
+    claimedAchievements: Array.from(
+      new Set([...preferred.claimedAchievements, ...other.claimedAchievements]),
+    ),
+    claimedStageMilestones: Array.from(
+      new Set([...preferred.claimedStageMilestones, ...other.claimedStageMilestones]),
+    ),
+    claimedStarMilestones: Array.from(
+      new Set([...preferred.claimedStarMilestones, ...other.claimedStarMilestones]),
+    ),
+    comboBundlesSold: Math.max(preferred.comboBundlesSold ?? 0, other.comboBundlesSold ?? 0),
+    inspectionsPassed: Math.max(preferred.inspectionsPassed ?? 0, other.inspectionsPassed ?? 0),
   };
 }

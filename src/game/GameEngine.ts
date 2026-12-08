@@ -38,6 +38,7 @@ import { EmployeeManager } from '../ai/EmployeeAI';
 import { VFXManager } from '../vfx/VFXManager';
 import { SoundEngine } from '../audio/SoundEngine';
 import {
+  AdAvailability,
   computeEffectiveMute,
   pickBetterSaveSnapshot,
   portalSDK,
@@ -108,16 +109,41 @@ import {
   getXpForNextLevel,
   orderWholesaleCrate,
   purchaseExpansionPlot,
+  reconcileSaveSnapshots,
   sanitizeSaveState,
   switchActiveWorld,
   unlockWorldLocation,
 } from '../systems/marketEconomy';
+import {
+  ActiveMarketTrendState,
+  INSPECTION_INTERVAL_SEC,
+  QualityInspectionReport,
+  evaluateQualityInspection,
+  getEffectiveWholesaleCrateCost,
+  pickNextMarketTrend,
+} from '../systems/marketStrategy';
 import {
   claimAchievement,
   evaluateAchievements,
   getCurrentObjective,
 } from '../systems/progression';
 import { resolveCircleAABB } from '../systems/navigation';
+
+type HardwareTier = 'low' | 'medium' | 'high';
+
+function detectHardwareTier(isSoftwareGl: boolean): HardwareTier {
+  if (isSoftwareGl) return 'low';
+  try {
+    const nav = navigator as Navigator & { deviceMemory?: number };
+    const mem = typeof nav.deviceMemory === 'number' ? nav.deviceMemory : 8;
+    const cores = typeof nav.hardwareConcurrency === 'number' ? nav.hardwareConcurrency : 8;
+    if (mem <= 4 || cores <= 4) return 'low';
+    if (mem <= 8 || cores <= 6) return 'medium';
+    return 'high';
+  } catch {
+    return 'medium';
+  }
+}
 
 export interface GameEngineCallbacks {
   onHUDUpdate: (hud: HUDState) => void;
@@ -169,6 +195,8 @@ export class GameEngine {
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly sunLight: THREE.DirectionalLight;
   private readonly isSoftwareGl: boolean;
+  private readonly hardwareTier: HardwareTier;
+  private readonly hudEmitInterval: number;
 
   private readonly world: MarketWorld;
   private readonly vfx: VFXManager;
@@ -189,8 +217,15 @@ export class GameEngine {
   private timerId = 0;
   private disposed = false;
   private adPaused = false;
+  private adBusy = false;
+  private tabHidden = false;
   private menuOpen = false;
   private unsubscribeMute: (() => void) | null = null;
+  private unsubscribeAdsState: (() => void) | null = null;
+  private activeMarketTrend: ActiveMarketTrendState | null = null;
+  private inspectionTimer = INSPECTION_INTERVAL_SEC;
+  private lastInspection: QualityInspectionReport | null = null;
+  private processedRewardGrants = new Set<number>();
   private lastTimestamp = 0;
   private hudEmitAccum = 0;
   private saveAccum = 0;
@@ -278,15 +313,26 @@ export class GameEngine {
       }
     }
     this.isSoftwareGl = /SwiftShader|llvmpipe|Software/i.test(rendererStr);
+    this.hardwareTier = detectHardwareTier(this.isSoftwareGl);
+    this.hudEmitInterval =
+      this.hardwareTier === 'low' ? 0.16 : this.hardwareTier === 'medium' ? 0.14 : 0.12;
+
+    const maxPixelRatio =
+      this.hardwareTier === 'low' ? 1 : this.hardwareTier === 'medium' ? 1.25 : 1.5;
 
     this.renderer = new THREE.WebGLRenderer({
-      antialias: !this.isSoftwareGl,
-      powerPreference: 'high-performance',
+      antialias: this.hardwareTier !== 'low',
+      powerPreference: this.hardwareTier === 'low' ? 'default' : 'high-performance',
     });
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxPixelRatio));
     this.renderer.setSize(container.clientWidth || 1280, container.clientHeight || 720);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type =
+      this.hardwareTier === 'low'
+        ? THREE.BasicShadowMap
+        : this.hardwareTier === 'medium'
+          ? THREE.PCFShadowMap
+          : THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 0.96;
     container.appendChild(this.renderer.domElement);
@@ -309,10 +355,11 @@ export class GameEngine {
     this.hemiLight = new THREE.HemisphereLight(0xe0f2fe, 0x8fa88e, 0.78);
     this.scene.add(this.hemiLight);
 
+    const shadowRes = this.hardwareTier === 'low' ? 512 : 1024;
     this.sunLight = new THREE.DirectionalLight(0xfff8dc, 1.25);
     this.sunLight.position.set(22, 34, 24);
     this.sunLight.castShadow = !this.isSoftwareGl;
-    this.sunLight.shadow.mapSize.set(1024, 1024);
+    this.sunLight.shadow.mapSize.set(shadowRes, shadowRes);
     this.sunLight.shadow.camera.near = 6;
     this.sunLight.shadow.camera.far = 85;
     this.sunLight.shadow.camera.left = -28;
@@ -335,6 +382,9 @@ export class GameEngine {
       this.syncEffectiveAudioMute();
       this.emitHUD();
     });
+    this.unsubscribeAdsState = portalSDK.onAdsStateChange(() => {
+      this.emitHUD();
+    });
     void portalSDK.init().then(() => {
       if (this.disposed) return;
       this.syncEffectiveAudioMute();
@@ -343,8 +393,14 @@ export class GameEngine {
     });
 
     this.vfx = new VFXManager(this.scene);
+    this.vfx.setQualityScale(
+      this.hardwareTier === 'low' ? 0.55 : this.hardwareTier === 'medium' ? 0.8 : 1.0,
+    );
     this.world = new MarketWorld(this.scene);
     this.customers = new CustomerManager(this.scene, this.world, this.vfx, this.sound);
+    this.customers.setMaxCapacityCap(
+      this.hardwareTier === 'low' ? 14 : this.hardwareTier === 'medium' ? 20 : 24,
+    );
     this.driveThru = new DriveThruManager(this.scene, this.world, this.vfx, this.sound);
     this.events = new WorldEventsManager(this.scene, this.world, this.vfx, this.sound);
     this.employees = new EmployeeManager(this.scene, this.world, this.vfx, this.sound);
@@ -522,8 +578,26 @@ export class GameEngine {
       },
       triggerRewardedBoost: (kind: 'rush_2x' | 'mega_cash' = 'rush_2x') =>
         this.triggerRewardedBoost(kind),
+      setSpotlightDepartment: (deptId: DepartmentId | null) => this.setSpotlightDepartment(deptId),
+      setDepartmentPriceTier: (deptId: DepartmentId, tier: PriceTier) =>
+        this.setDepartmentPriceTier(deptId, tier),
+      buyWholesaleCrate: (deptId: DepartmentId) => this.buyWholesaleCrate(deptId),
+      claimQuestById: (questId: string) => this.claimQuestById(questId),
+      claimAchievementById: (achievementId: string) => this.claimAchievementById(achievementId),
+      triggerInspectionNow: () => this.triggerInspectionNow(),
+      rotateMarketTrendNow: () => this.rotateMarketTrendNow(),
       setMenuOpen: (open: boolean) => this.setMenuOpen(open),
       setMuted: (muted: boolean) => this.setMuted(muted),
+      getPerfStats: () => ({
+        hardwareTier: this.hardwareTier,
+        isSoftwareGl: this.isSoftwareGl,
+        geometries: this.renderer.info.memory.geometries,
+        textures: this.renderer.info.memory.textures,
+        calls: this.renderer.info.render.calls,
+        triangles: this.renderer.info.render.triangles,
+        activeCustomers: this.customers.customers.length,
+        vfx: this.vfx.getActiveStats(),
+      }),
       getState: () => ({
         phase: this.phase,
         cash: Math.floor(this.save.cash),
@@ -574,16 +648,25 @@ export class GameEngine {
         arcadeCashPending: this.getTotalGeneratorCash(),
         expandedWingCount: WING_EXPANSION_IDS.filter((z) => this.save.unlockedZones.includes(z)).length,
         activeRandomOffer: this.activeRandomOffer ? { ...this.activeRandomOffer } : null,
+        spotlightDept: this.save.spotlightDept,
+        activeMarketTrend: this.activeMarketTrend ? { ...this.activeMarketTrend } : null,
+        comboBundlesSold: this.save.comboBundlesSold,
+        inspectionsPassed: this.save.inspectionsPassed,
+        lastInspection: this.lastInspection ? { ...this.lastInspection } : null,
         portalState: {
           sdkInitialized: portalSDK.isInitialized(),
+          environment: portalSDK.getEnvironment(),
           insideCrazyGames: portalSDK.isInsideCrazyGames(),
+          adsAvailability: portalSDK.getAdsAvailability(),
+          adBusy: this.adBusy || portalSDK.isAdBusy(),
           platformMuted: portalSDK.isPlatformMuted(),
           userMuted: this.save.muted,
           effectiveMuted: computeEffectiveMute(
-            this.save.muted || this.adPaused,
+            this.save.muted || this.adPaused || this.tabHidden,
             portalSDK.isPlatformMuted(),
           ),
           adPaused: this.adPaused,
+          tabHidden: this.tabHidden,
           menuOpen: this.menuOpen,
         },
         playerPos: {
@@ -630,8 +713,9 @@ export class GameEngine {
       if (!raw) return;
       const cloudSave = sanitizeSaveState(JSON.parse(raw));
       const best = pickBetterSaveSnapshot(this.save, cloudSave);
-      if (!best || best === this.save) return;
-      this.save = best;
+      if (!best) return;
+      const merged = reconcileSaveSnapshots(this.save, cloudSave, best);
+      this.save = merged;
       const skin = getSkinDef(this.save.equippedSkin);
       this.playerRig.applySkin(skin.shirtColor, skin.pantsColor, skin.hatColor, skin.hatStyle);
       this.petRig.setPet(this.save.equippedPet);
@@ -657,7 +741,7 @@ export class GameEngine {
 
   private syncEffectiveAudioMute(): void {
     const effective = computeEffectiveMute(
-      this.save.muted || this.adPaused,
+      this.save.muted || this.adPaused || this.tabHidden,
       portalSDK.isPlatformMuted(),
     );
     this.sound.setMuted(effective);
@@ -665,16 +749,23 @@ export class GameEngine {
 
   private createAdHooks() {
     return {
+      onAdRequested: () => {
+        this.adBusy = true;
+        this.clearMovementInput();
+        this.emitHUD();
+      },
       onAdStart: () => {
+        this.adBusy = true;
         this.adPaused = true;
         this.clearMovementInput();
         this.syncEffectiveAudioMute();
         this.emitHUD();
       },
       onAdEnd: () => {
+        this.adBusy = false;
         this.adPaused = false;
         this.syncEffectiveAudioMute();
-        if (this.phase === 'playing' && !this.menuOpen) {
+        if (this.phase === 'playing' && !this.menuOpen && !this.tabHidden) {
           portalSDK.gameplayStart();
         }
         this.emitHUD();
@@ -746,6 +837,8 @@ export class GameEngine {
     window.addEventListener('resize', this.handleResize);
     window.addEventListener('keydown', this.handleKeyDown);
     window.addEventListener('keyup', this.handleKeyUp);
+    window.addEventListener('blur', this.handleWindowBlur);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
 
     const dom = this.renderer.domElement;
     dom.addEventListener('pointerdown', this.handlePointerDown);
@@ -753,6 +846,28 @@ export class GameEngine {
     window.addEventListener('pointerup', this.handlePointerUp);
     window.addEventListener('pointercancel', this.handlePointerUp);
   }
+
+  private handleWindowBlur = (): void => {
+    this.clearMovementInput();
+  };
+
+  private handleVisibilityChange = (): void => {
+    const hidden = document.hidden;
+    if (this.tabHidden === hidden) return;
+    this.tabHidden = hidden;
+    if (hidden) {
+      this.clearMovementInput();
+      this.syncEffectiveAudioMute();
+      portalSDK.gameplayStop();
+    } else {
+      this.lastTimestamp = performance.now();
+      this.syncEffectiveAudioMute();
+      if (this.phase === 'playing' && !this.menuOpen && !this.adPaused && !this.adBusy) {
+        portalSDK.gameplayStart();
+      }
+    }
+    this.emitHUD();
+  };
 
   private handleResize = (): void => {
     const w = this.container.clientWidth || window.innerWidth;
@@ -763,6 +878,7 @@ export class GameEngine {
   };
 
   private handleKeyDown = (e: KeyboardEvent): void => {
+    if (this.adPaused || this.adBusy || this.tabHidden) return;
     this.keys.add(e.code);
     if (e.code === 'Escape' && (this.phase === 'playing' || this.phase === 'paused')) {
       this.togglePause();
@@ -782,7 +898,7 @@ export class GameEngine {
   };
 
   private handlePointerDown = (e: PointerEvent): void => {
-    if (this.phase !== 'playing') return;
+    if (this.phase !== 'playing' || this.adPaused || this.adBusy || this.tabHidden) return;
     if (this.pointerId !== null) return;
     this.sound.unlock();
     this.pointerId = e.pointerId;
@@ -832,13 +948,14 @@ export class GameEngine {
   }
 
   public togglePause(): void {
+    if (this.adPaused || this.adBusy) return;
     if (this.phase === 'playing') {
       this.phase = 'paused';
       this.clearMovementInput();
       portalSDK.gameplayStop();
     } else if (this.phase === 'paused') {
       this.phase = 'playing';
-      if (!this.menuOpen && !this.adPaused) {
+      if (!this.menuOpen && !this.adPaused && !this.tabHidden) {
         portalSDK.gameplayStart();
       }
     }
@@ -851,23 +968,53 @@ export class GameEngine {
     if (open) {
       this.clearMovementInput();
       portalSDK.gameplayStop();
-    } else if (this.phase === 'playing' && !this.adPaused) {
+    } else if (this.phase === 'playing' && !this.adPaused && !this.adBusy && !this.tabHidden) {
       portalSDK.gameplayStart();
     }
   }
 
   /**
    * Rewarded Ad Boost (CrazyGames SDK v3 rewarded video -> 2x Rush Speed & Bonus Cash).
-   * Grants immediately in standalone preview so players can test seamlessly outside the portal.
+   * STRICT COMPLIANCE: NEVER grants a reward unless SDK fires `adFinished` with a fresh grantId.
+   * During Basic Launch (`adsDisabled`) or adblock, returns false cleanly with no unearned grant.
    */
   public async triggerRewardedBoost(kind: 'rush_2x' | 'mega_cash' = 'rush_2x'): Promise<boolean> {
-    if (this.adPaused) return false;
-    const outcome = await portalSDK.requestRewardedAd(this.createAdHooks());
-    if (outcome === 'error') {
-      this.pushNotification('Boost Unavailable', 'Try again in a moment for your free boost!', 'amber');
+    if (this.adPaused || this.adBusy || this.tabHidden) return false;
+    const res = await portalSDK.requestRewardedAd(this.createAdHooks());
+    if (res.outcome !== 'rewarded' || res.grantId === undefined) {
+      if (res.outcome === 'disabled') {
+        this.pushNotification(
+          'Ads Unavailable',
+          'Earn boosts via Rush Hour, Combo Bundles & Quality Inspections!',
+          'teal',
+        );
+      } else if (res.errorCode === 'adblock') {
+        this.pushNotification(
+          'Ad Blocker Active',
+          'Rewarded video unavailable with ad blocker enabled.',
+          'amber',
+        );
+      } else if (res.errorCode === 'unfilled') {
+        this.pushNotification(
+          'No Ad Ready Yet',
+          'Please try again in a moment for a rewarded boost.',
+          'amber',
+        );
+      } else {
+        this.pushNotification(
+          'Boost Not Granted',
+          'Watch the full rewarded ad to claim your boost.',
+          'amber',
+        );
+      }
       this.emitHUD();
       return false;
     }
+
+    if (this.processedRewardGrants.has(res.grantId)) {
+      return false;
+    }
+    this.processedRewardGrants.add(res.grantId);
 
     const p = this.playerRig.group.position;
     if (kind === 'rush_2x') {
@@ -1022,7 +1169,7 @@ export class GameEngine {
    * 1-Tap / Spacebar Turbo Dash with rechargeable stamina bar from Second 1!
    */
   public triggerDash(): boolean {
-    if (this.phase !== 'playing') return false;
+    if (this.phase !== 'playing' || this.adPaused || this.adBusy || this.tabHidden) return false;
     if (this.dashStamina < 35 || this.dashActiveSec > 0) return false;
     this.dashStamina = Math.max(0, this.dashStamina - 45);
     this.dashActiveSec = 0.85;
@@ -1038,6 +1185,7 @@ export class GameEngine {
    * Ride or park the Golden Electric Turbo Scooter (+50% Speed, +4 Carry Stack)!
    */
   public toggleScooter(): boolean {
+    if (this.adPaused || this.adBusy || this.tabHidden) return false;
     if (!this.save.unlockedZones.includes('vehicle_scooter')) return false;
     this.ridingScooter = !this.ridingScooter;
     this.playerRig.setRidingScooter(this.ridingScooter);
@@ -1321,20 +1469,23 @@ export class GameEngine {
   }
 
   public buyWholesaleCrate(deptId: DepartmentId): boolean {
-    const res = orderWholesaleCrate(this.save, deptId);
+    const def = getDepartmentDef(deptId);
+    const targetDef = def.isArtisan && def.inputDept ? getDepartmentDef(def.inputDept) : def;
+    const pricing = getEffectiveWholesaleCrateCost(targetDef.id, this.activeMarketTrend);
+    const res = orderWholesaleCrate(this.save, deptId, pricing.cost);
     if (!res.purchased) {
       this.sound.playError();
       return false;
     }
     this.sound.playPickup();
-    const def = getDepartmentDef(deptId);
-    const targetDef = def.isArtisan && def.inputDept ? getDepartmentDef(def.inputDept) : def;
     this.vfx.spawnBurst(targetDef.warehouseX, 1.0, targetDef.warehouseZ, targetDef.accentColor, 10);
     this.vfx.spawnFloatingText(
       targetDef.warehouseX,
       2.3,
       targetDef.warehouseZ,
-      `+${res.unitsAdded} CRATE`,
+      pricing.discountPct > 0
+        ? `+${res.unitsAdded} FLASH (-${Math.round(pricing.discountPct * 100)}%)`
+        : `+${res.unitsAdded} CRATE`,
       targetDef.accentHex,
     );
     this.world.syncStockVisuals(
@@ -1359,6 +1510,96 @@ export class GameEngine {
     this.sound.playClick();
     this.persistSave();
     this.emitHUD();
+  }
+
+  public setSpotlightDepartment(deptId: DepartmentId | null): boolean {
+    if (deptId !== null) {
+      const def = getDepartmentDef(deptId);
+      if (!this.save.unlockedZones.includes(def.zoneId)) return false;
+      this.save.spotlightDept = this.save.spotlightDept === deptId ? null : deptId;
+      if (this.save.spotlightDept) {
+        this.sound.playUpgrade();
+        this.vfx.spawnBurst(def.shelfX, 1.4, def.shelfZ, 0xfbbf24, 16);
+        this.vfx.spawnFloatingText(def.shelfX, 2.7, def.shelfZ, 'SPOTLIGHT AISLE!', '#f59e0b');
+        this.pushNotification(
+          `Spotlight: ${def.name}`,
+          'Shoppers flock here & grab extra impulse items — keep it stocked!',
+          'amber',
+        );
+      } else {
+        this.sound.playClick();
+      }
+    } else {
+      this.save.spotlightDept = null;
+      this.sound.playClick();
+    }
+    this.persistSave();
+    this.emitHUD();
+    return true;
+  }
+
+  public rotateMarketTrendNow(): ActiveMarketTrendState | null {
+    const next = pickNextMarketTrend(
+      this.save.unlockedZones,
+      this.activeMarketTrend?.id ?? null,
+    );
+    this.activeMarketTrend = next;
+    this.customers.setActiveTrend(next);
+    if (next) {
+      this.pushNotification(`MARKET TREND: ${next.title}`, next.subtitle, 'teal');
+    }
+    this.emitHUD();
+    return next ? { ...next } : null;
+  }
+
+  public triggerInspectionNow(): QualityInspectionReport {
+    const report = evaluateQualityInspection(
+      this.save,
+      this.world.spills.length,
+      this.world.litterItems.length,
+    );
+    this.lastInspection = report;
+    this.inspectionTimer = INSPECTION_INTERVAL_SEC;
+
+    if (report.cashBonus > 0) {
+      this.save.cash += report.cashBonus;
+      this.save.totalRevenue += report.cashBonus;
+      this.save.dailyRevenue += report.cashBonus;
+    }
+    this.save.reputation = Math.max(0, Math.min(1000, this.save.reputation + report.reputationDelta));
+    if (report.grade === 'A+' || report.grade === 'A') {
+      this.save.inspectionsPassed += 1;
+      this.sound.playLevelUp();
+      const p = this.playerRig.group.position;
+      this.vfx.spawnConfettiBurst(p.x, 1.6, p.z, report.grade === 'A+' ? 26 : 14);
+      this.vfx.spawnFloatingText(
+        p.x,
+        2.9,
+        p.z,
+        `INSPECTION ${report.grade}! +$${report.cashBonus}`,
+        '#10b981',
+      );
+      if (report.grade === 'A+') {
+        portalSDK.happytime(0.8);
+      }
+    } else if (report.grade === 'C') {
+      this.sound.playError();
+    } else {
+      this.sound.playPickup();
+    }
+
+    this.pushNotification(
+      `Quality Inspection: Grade ${report.grade} (${report.score}/100)`,
+      report.summary,
+      report.grade === 'A+' || report.grade === 'A'
+        ? 'green'
+        : report.grade === 'B'
+          ? 'amber'
+          : 'red',
+    );
+    this.persistSave();
+    this.emitHUD();
+    return { ...report };
   }
 
   public hireEmployeeFromOffice(zoneId: MarketZoneId): boolean {
@@ -1425,6 +1666,11 @@ export class GameEngine {
     this.activeEvent = null;
     this.activeBooster = null;
     this.activeRandomOffer = null;
+    this.activeMarketTrend = null;
+    this.customers.setActiveTrend(null);
+    this.inspectionTimer = INSPECTION_INTERVAL_SEC;
+    this.lastInspection = null;
+    this.processedRewardGrants.clear();
     this.randomOfferCooldownSec = 14;
     this.rushHourActiveSec = 0;
     this.rushHourMaxSec = RUSH_HOUR_DURATION_SEC;
@@ -1460,7 +1706,7 @@ export class GameEngine {
     const dt = Math.min(0.05, Math.max(0.001, (now - this.lastTimestamp) / 1000));
     this.lastTimestamp = now;
 
-    if (this.adPaused) {
+    if (this.adPaused || this.tabHidden) {
       this.scheduleNextTick();
       return;
     }
@@ -1583,6 +1829,22 @@ export class GameEngine {
     // 2. Dynamic Random Upgrade & Free Boost Offers
     // 3. Floor Spills to mop for instant cash tips
     if (isGrandOpened) {
+      // Live Neighborhood Market Trend rotation & Quality Inspection cycle
+      if (!this.activeMarketTrend) {
+        this.activeMarketTrend = pickNextMarketTrend(this.save.unlockedZones, null);
+        this.customers.setActiveTrend(this.activeMarketTrend);
+      } else {
+        this.activeMarketTrend.remainingSec -= dt;
+        if (this.activeMarketTrend.remainingSec <= 0) {
+          this.rotateMarketTrendNow();
+        }
+      }
+
+      this.inspectionTimer -= dt;
+      if (this.inspectionTimer <= 0) {
+        this.triggerInspectionNow();
+      }
+
       if (this.rushHourActiveSec <= 0) {
         this.rushHourCooldownSec -= dt;
         if (this.rushHourCooldownSec <= 0) {
@@ -1772,7 +2034,7 @@ export class GameEngine {
     this.camera.lookAt(this.smoothedCamTarget);
 
     this.hudEmitAccum += dt;
-    if (this.hudEmitAccum >= 0.14) {
+    if (this.hudEmitAccum >= this.hudEmitInterval) {
       this.hudEmitAccum = 0;
       this.emitHUD();
     }
@@ -1844,13 +2106,16 @@ export class GameEngine {
 
   private getCheckoutCallbacks(): CustomerCheckoutCallback {
     return {
-      onSaleCompleted: (_lane, revenue, items, isVip, satDelta) => {
+      onSaleCompleted: (_lane, revenue, items, isVip, satDelta, comboBundleName) => {
         this.save.totalRevenue += revenue;
         this.save.dailyRevenue += revenue;
         this.save.customersServed += 1;
         this.save.dailyCustomersServed += 1;
         this.save.itemsSold += items.length;
         this.save.dailyItemsSold += items.length;
+        if (comboBundleName) {
+          this.save.comboBundlesSold += 1;
+        }
         if (isVip) {
           this.save.vipServed += 1;
           const lane = this.world.checkouts[_lane];
@@ -1860,8 +2125,9 @@ export class GameEngine {
           this.save.deptUnitsSold[deptId] = (this.save.deptUnitsSold[deptId] ?? 0) + 1;
         }
         this.save.satisfaction = Math.min(100, Math.max(40, this.save.satisfaction + satDelta));
-        this.save.reputation = Math.min(1000, this.save.reputation + (isVip ? 16 : 5));
-        this.gainXp(isVip ? 28 : 10 + items.length * 2);
+        this.save.reputation = Math.min(1000, this.save.reputation + (isVip ? 16 : comboBundleName ? 9 : 5));
+        this.trackQuest('itemsSold', items.length);
+        this.gainXp(isVip ? 28 : 10 + items.length * 2 + (comboBundleName ? 6 : 0));
         this.advanceTutorialIf(4);
       },
       onCustomerLeftUnhappy: () => {
@@ -2166,17 +2432,8 @@ export class GameEngine {
   }
 
   public claimRandomOffer(): boolean {
-    if (!this.activeRandomOffer || this.adPaused) return false;
-    const offer = this.activeRandomOffer;
-    if (offer.cost === 0 && portalSDK.isInsideCrazyGames()) {
-      void portalSDK.requestRewardedAd(this.createAdHooks()).then((outcome) => {
-        if (outcome === 'rewarded' && this.activeRandomOffer?.id === offer.id) {
-          this.finalizeRandomOfferClaim(offer);
-        }
-      });
-      return true;
-    }
-    return this.finalizeRandomOfferClaim(offer);
+    if (!this.activeRandomOffer || this.adPaused || this.adBusy || this.tabHidden) return false;
+    return this.finalizeRandomOfferClaim(this.activeRandomOffer);
   }
 
   private finalizeRandomOfferClaim(offer: RandomOfferState): boolean {
@@ -2855,6 +3112,10 @@ export class GameEngine {
         extraMult * plotMult,
       );
       const crateTarget = def.isArtisan && def.inputDept ? def.inputDept : def.id;
+      const effectiveWholesale = getEffectiveWholesaleCrateCost(crateTarget, this.activeMarketTrend);
+      const isTrending = Boolean(
+        this.activeMarketTrend && this.activeMarketTrend.featuredDepts.includes(def.id),
+      );
       return {
         id: def.id,
         zoneId: def.zoneId,
@@ -2870,6 +3131,10 @@ export class GameEngine {
         wholesaleUnitCost: def.wholesaleUnitCost,
         crateBatchSize: getDepartmentDef(crateTarget).crateBatchSize,
         crateCost: getWholesaleCrateCost(crateTarget),
+        effectiveCrateCost: effectiveWholesale.cost,
+        wholesaleDiscountPct: effectiveWholesale.discountPct,
+        isTrending,
+        isSpotlight: this.save.spotlightDept === def.id,
         priceTier: tier,
         retailPrice,
         profitPerUnit,
@@ -3073,6 +3338,14 @@ export class GameEngine {
       activeEvent: this.activeEvent ? { ...this.activeEvent } : null,
       activeBooster: this.activeBooster ? { ...this.activeBooster } : null,
       notification: this.notification ? { ...this.notification } : null,
+      spotlightDept: this.save.spotlightDept,
+      activeMarketTrend: this.activeMarketTrend ? { ...this.activeMarketTrend } : null,
+      nextInspectionSec: Math.max(0, Math.ceil(this.inspectionTimer)),
+      lastInspection: this.lastInspection ? { ...this.lastInspection } : null,
+      comboBundlesSold: this.save.comboBundlesSold,
+      inspectionsPassed: this.save.inspectionsPassed,
+      adsAvailability: portalSDK.getAdsAvailability() as AdAvailability,
+      adBusy: this.adBusy || portalSDK.isAdBusy(),
       muted: computeEffectiveMute(this.save.muted, portalSDK.isPlatformMuted()),
       musicEnabled: this.save.musicEnabled,
       joystick: { ...this.joystick },
@@ -3086,15 +3359,22 @@ export class GameEngine {
     this.disposed = true;
     this.unsubscribeMute?.();
     this.unsubscribeMute = null;
+    this.unsubscribeAdsState?.();
+    this.unsubscribeAdsState = null;
     portalSDK.gameplayStop();
     cancelAnimationFrame(this.rafId);
     window.clearTimeout(this.timerId);
     window.removeEventListener('resize', this.handleResize);
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
+    window.removeEventListener('blur', this.handleWindowBlur);
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     window.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('pointerup', this.handlePointerUp);
     window.removeEventListener('pointercancel', this.handlePointerUp);
+    this.customers.clearAll();
+    this.vfx.dispose();
+    this.playerRig.dispose();
     this.sound.dispose();
     this.renderer.dispose();
     if (this.renderer.domElement.parentNode === this.container) {

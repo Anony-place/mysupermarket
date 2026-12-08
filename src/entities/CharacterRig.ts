@@ -14,6 +14,43 @@ export interface CharacterConfig {
   scale?: number;
 }
 
+// Shared module-level static geometries & materials so spawning/retiring 100+ shoppers allocates ZERO BufferGeometries
+const SHARED_SHADOW_GEO = new THREE.CircleGeometry(0.48, 16);
+const SHARED_SHADOW_MAT = new THREE.MeshBasicMaterial({
+  color: 0x0f172a,
+  transparent: true,
+  opacity: 0.28,
+});
+const SHARED_LEG_GEO = new THREE.CapsuleGeometry(0.11, 0.24, 5, 8);
+const SHARED_SHOE_GEO = new THREE.BoxGeometry(0.2, 0.11, 0.28);
+const SHARED_TORSO_GEO = new THREE.CapsuleGeometry(0.28, 0.36, 7, 12);
+const SHARED_STRIPE_GEO = new THREE.CylinderGeometry(0.295, 0.295, 0.06, 12);
+const SHARED_ARM_GEO = new THREE.CapsuleGeometry(0.088, 0.26, 5, 8);
+const SHARED_HAND_GEO = new THREE.SphereGeometry(0.092, 8, 6);
+const SHARED_HEAD_GEO = new THREE.SphereGeometry(0.32, 14, 12);
+const SHARED_EYE_GEO = new THREE.SphereGeometry(0.045, 8, 6);
+const SHARED_GLINT_GEO = new THREE.SphereGeometry(0.017, 6, 4);
+const SHARED_CHEEK_GEO = new THREE.CircleGeometry(0.05, 8);
+const SHARED_SMILE_GEO = new THREE.TorusGeometry(0.055, 0.013, 6, 10, Math.PI);
+const SHARED_APRON_GEO = new THREE.BoxGeometry(0.38, 0.44, 0.1);
+const SHARED_CAP_TOP_GEO = new THREE.SphereGeometry(0.335, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.56);
+const SHARED_BRIM_GEO = new THREE.BoxGeometry(0.42, 0.055, 0.28);
+const SHARED_BADGE_GEO = new THREE.OctahedronGeometry(0.065, 0);
+const SHARED_CHEF_BAND_GEO = new THREE.CylinderGeometry(0.28, 0.29, 0.18, 12);
+const SHARED_CHEF_PUFF_GEO = new THREE.SphereGeometry(0.33, 12, 10);
+const SHARED_MASK_GEO = new THREE.BoxGeometry(0.48, 0.13, 0.14);
+const SHARED_BEANIE_GEO = new THREE.SphereGeometry(0.34, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.58);
+const SHARED_CROWN_GEO = new THREE.CylinderGeometry(0.24, 0.21, 0.24, 7);
+const SHARED_HAIR_GEO = new THREE.SphereGeometry(0.335, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.6);
+
+const SHARED_EYE_MAT = new THREE.MeshBasicMaterial({ color: 0x0f172a });
+const SHARED_GLINT_MAT = new THREE.MeshBasicMaterial({ color: 0xffffff });
+const SHARED_BLUSH_MAT = new THREE.MeshBasicMaterial({
+  color: 0xfda4af,
+  transparent: true,
+  opacity: 0.7,
+});
+
 /**
  * Stylized commercial Toon-Shaded expressive character with crisp cel-shading ramp,
  * dark ink silhouette outlines, bouncy squash-and-stretch stride, live skin-swapping,
@@ -73,17 +110,15 @@ export class CharacterRig {
 
     const skinHex = config.skinColor ?? 0xffdbb5;
     this.baseSkinColor = new THREE.Color(skinHex);
-    this.skinMat = toonMat(skinHex);
+    // Uncached per-rig materials so blush tint & live skin swaps never bleed across other characters
+    this.skinMat = toonMat(skinHex, { uncached: true });
     const skinMat = this.skinMat;
-    this.shirtMat = toonMat(config.shirtColor);
-    this.pantsMat = toonMat(config.pantsColor);
+    this.shirtMat = toonMat(config.shirtColor, { uncached: true });
+    this.pantsMat = toonMat(config.pantsColor, { uncached: true });
     const shoeMat = toonMat(0x1e293b);
 
     // Soft grounded contact shadow
-    const shadow = new THREE.Mesh(
-      new THREE.CircleGeometry(0.48, 16),
-      new THREE.MeshBasicMaterial({ color: 0x0f172a, transparent: true, opacity: 0.28 }),
-    );
+    const shadow = new THREE.Mesh(SHARED_SHADOW_GEO, SHARED_SHADOW_MAT);
     shadow.rotation.x = -Math.PI / 2;
     shadow.position.y = 0.025;
     this.group.add(shadow);
@@ -91,27 +126,26 @@ export class CharacterRig {
     // Legs
     this.leftLeg = new THREE.Group();
     this.leftLeg.position.set(-0.15, 0.44, 0);
-    const legGeo = new THREE.CapsuleGeometry(0.11, 0.24, 5, 8);
-    const lLegMesh = new THREE.Mesh(legGeo, this.pantsMat);
+    const lLegMesh = new THREE.Mesh(SHARED_LEG_GEO, this.pantsMat);
     lLegMesh.position.y = -0.18;
     lLegMesh.castShadow = true;
-    const lShoe = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.11, 0.28), shoeMat);
+    const lShoe = new THREE.Mesh(SHARED_SHOE_GEO, shoeMat);
     lShoe.position.set(0, -0.37, 0.05);
     this.leftLeg.add(lLegMesh, lShoe);
     this.bodyGroup.add(this.leftLeg);
 
     this.rightLeg = new THREE.Group();
     this.rightLeg.position.set(0.15, 0.44, 0);
-    const rLegMesh = new THREE.Mesh(legGeo, this.pantsMat);
+    const rLegMesh = new THREE.Mesh(SHARED_LEG_GEO, this.pantsMat);
     rLegMesh.position.y = -0.18;
     rLegMesh.castShadow = true;
-    const rShoe = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.11, 0.28), shoeMat);
+    const rShoe = new THREE.Mesh(SHARED_SHOE_GEO, shoeMat);
     rShoe.position.set(0, -0.37, 0.05);
     this.rightLeg.add(rLegMesh, rShoe);
     this.bodyGroup.add(this.rightLeg);
 
     // Expressive rounded torso with crisp ink silhouette outline
-    const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.28, 0.36, 7, 12), this.shirtMat);
+    const torso = new THREE.Mesh(SHARED_TORSO_GEO, this.shirtMat);
     torso.position.y = 0.78;
     torso.castShadow = true;
     addInkOutline(torso, 1.06);
@@ -121,36 +155,35 @@ export class CharacterRig {
     if (config.isBandit) {
       const stripeMat = toonMat(0xf8fafc);
       for (const sy of [0.66, 0.8, 0.94]) {
-        const stripe = new THREE.Mesh(new THREE.CylinderGeometry(0.295, 0.295, 0.06, 12), stripeMat);
+        const stripe = new THREE.Mesh(SHARED_STRIPE_GEO, stripeMat);
         stripe.position.y = sy;
         this.bodyGroup.add(stripe);
       }
     }
 
     // Arms
-    const armGeo = new THREE.CapsuleGeometry(0.088, 0.26, 5, 8);
     this.leftArm = new THREE.Group();
     this.leftArm.position.set(-0.36, 0.96, 0);
-    const lArmMesh = new THREE.Mesh(armGeo, this.shirtMat);
+    const lArmMesh = new THREE.Mesh(SHARED_ARM_GEO, this.shirtMat);
     lArmMesh.position.y = -0.15;
     lArmMesh.castShadow = true;
-    const lHand = new THREE.Mesh(new THREE.SphereGeometry(0.092, 8, 6), skinMat);
+    const lHand = new THREE.Mesh(SHARED_HAND_GEO, skinMat);
     lHand.position.y = -0.34;
     this.leftArm.add(lArmMesh, lHand);
     this.bodyGroup.add(this.leftArm);
 
     this.rightArm = new THREE.Group();
     this.rightArm.position.set(0.36, 0.96, 0);
-    const rArmMesh = new THREE.Mesh(armGeo, this.shirtMat);
+    const rArmMesh = new THREE.Mesh(SHARED_ARM_GEO, this.shirtMat);
     rArmMesh.position.y = -0.15;
     rArmMesh.castShadow = true;
-    const rHand = new THREE.Mesh(new THREE.SphereGeometry(0.092, 8, 6), skinMat);
+    const rHand = new THREE.Mesh(SHARED_HAND_GEO, skinMat);
     rHand.position.y = -0.34;
     this.rightArm.add(rArmMesh, rHand);
     this.bodyGroup.add(this.rightArm);
 
     // Friendly slightly oversized chibi head with crisp cel-shaded outline
-    this.head = new THREE.Mesh(new THREE.SphereGeometry(0.32, 14, 12), skinMat);
+    this.head = new THREE.Mesh(SHARED_HEAD_GEO, skinMat);
     this.head.position.y = 1.39;
     this.head.castShadow = true;
     addInkOutline(this.head, 1.055);
@@ -159,29 +192,23 @@ export class CharacterRig {
     this.head.add(this.headgearAnchor);
 
     // Expressive eyes with white catchlights + rosy cheeks
-    const eyeMat = new THREE.MeshBasicMaterial({ color: 0x0f172a });
-    const glintMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
-    const blushMat = new THREE.MeshBasicMaterial({ color: 0xfda4af, transparent: true, opacity: 0.7 });
     for (const ex of [-0.11, 0.11]) {
-      const eye = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 6), eyeMat);
+      const eye = new THREE.Mesh(SHARED_EYE_GEO, SHARED_EYE_MAT);
       eye.position.set(ex, 0.02, 0.29);
       this.head.add(eye);
 
-      const glint = new THREE.Mesh(new THREE.SphereGeometry(0.017, 6, 4), glintMat);
+      const glint = new THREE.Mesh(SHARED_GLINT_GEO, SHARED_GLINT_MAT);
       glint.position.set(ex + 0.015, 0.036, 0.325);
       this.head.add(glint);
 
-      const cheek = new THREE.Mesh(new THREE.CircleGeometry(0.05, 8), blushMat);
+      const cheek = new THREE.Mesh(SHARED_CHEEK_GEO, SHARED_BLUSH_MAT);
       cheek.position.set(ex * 1.48, -0.055, 0.285);
       cheek.rotation.y = ex > 0 ? 0.35 : -0.35;
       this.head.add(cheek);
     }
 
     if (config.hatStyle !== 'bandit') {
-      const smile = new THREE.Mesh(
-        new THREE.TorusGeometry(0.055, 0.013, 6, 10, Math.PI),
-        eyeMat,
-      );
+      const smile = new THREE.Mesh(SHARED_SMILE_GEO, SHARED_EYE_MAT);
       smile.rotation.z = Math.PI;
       smile.position.set(0, -0.065, 0.305);
       this.head.add(smile);
@@ -204,7 +231,7 @@ export class CharacterRig {
 
     if (hatStyle === 'apron' || hatStyle === 'cap' || hatStyle === 'visor' || hatStyle === 'chef') {
       const apronColor = hatStyle === 'chef' ? 0xffffff : hatColor;
-      this.apronMesh = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.44, 0.1), toonMat(apronColor));
+      this.apronMesh = new THREE.Mesh(SHARED_APRON_GEO, toonMat(apronColor));
       this.apronMesh.position.set(0, 0.74, 0.24);
       this.bodyGroup.add(this.apronMesh);
     }
@@ -214,21 +241,18 @@ export class CharacterRig {
     if (hatStyle === 'cap' || hatStyle === 'visor' || hatStyle === 'security') {
       const capColor = hatStyle === 'security' ? 0x1e3a8a : hatColor;
       const cMat = toonMat(capColor);
-      const capTop = new THREE.Mesh(
-        new THREE.SphereGeometry(0.335, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.56),
-        cMat,
-      );
+      const capTop = new THREE.Mesh(SHARED_CAP_TOP_GEO, cMat);
       capTop.position.y = 0.03;
       addInkOutline(capTop, 1.05);
       this.headgearAnchor.add(capTop);
 
-      const brim = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.055, 0.28), cMat);
+      const brim = new THREE.Mesh(SHARED_BRIM_GEO, cMat);
       brim.position.set(0, 0.06, 0.24);
       this.headgearAnchor.add(brim);
 
       if (hatStyle === 'security') {
         const badge = new THREE.Mesh(
-          new THREE.OctahedronGeometry(0.065, 0),
+          SHARED_BADGE_GEO,
           toonMat(0xfbbf24, { emissive: 0xd97706, emissiveIntensity: 0.35 }),
         );
         badge.position.set(0, 0.16, 0.32);
@@ -236,37 +260,31 @@ export class CharacterRig {
       }
     } else if (hatStyle === 'chef') {
       const whiteMat = toonMat(0xffffff);
-      const band = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.29, 0.18, 12), whiteMat);
+      const band = new THREE.Mesh(SHARED_CHEF_BAND_GEO, whiteMat);
       band.position.y = 0.26;
       this.headgearAnchor.add(band);
 
-      const puff = new THREE.Mesh(new THREE.SphereGeometry(0.33, 12, 10), whiteMat);
+      const puff = new THREE.Mesh(SHARED_CHEF_PUFF_GEO, whiteMat);
       puff.scale.set(1.05, 0.78, 1.05);
       puff.position.y = 0.45;
       addInkOutline(puff, 1.06);
       this.headgearAnchor.add(puff);
     } else if (hatStyle === 'bandit') {
-      const mask = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.13, 0.14), toonMat(0x0f172a));
+      const mask = new THREE.Mesh(SHARED_MASK_GEO, toonMat(0x0f172a));
       mask.position.set(0, 0.02, 0.27);
       this.headgearAnchor.add(mask);
 
-      const beanie = new THREE.Mesh(
-        new THREE.SphereGeometry(0.34, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.58),
-        toonMat(0x1e293b),
-      );
+      const beanie = new THREE.Mesh(SHARED_BEANIE_GEO, toonMat(0x1e293b));
       beanie.position.y = 0.05;
       this.headgearAnchor.add(beanie);
     } else if (hatStyle === 'crown') {
       const goldMat = toonMat(0xfbbf24, { emissive: 0xd97706, emissiveIntensity: 0.45 });
-      const crown = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.21, 0.24, 7), goldMat);
+      const crown = new THREE.Mesh(SHARED_CROWN_GEO, goldMat);
       crown.position.y = 0.33;
       addInkOutline(crown, 1.07);
       this.headgearAnchor.add(crown);
     } else if (hatStyle === 'hair' || hatStyle === 'apron') {
-      const hair = new THREE.Mesh(
-        new THREE.SphereGeometry(0.335, 12, 8, 0, Math.PI * 2, 0, Math.PI * 0.6),
-        hatMat,
-      );
+      const hair = new THREE.Mesh(SHARED_HAIR_GEO, hatMat);
       hair.position.set(0, 0.04, -0.02);
       this.headgearAnchor.add(hair);
     }
@@ -767,5 +785,28 @@ export class CharacterRig {
     while (diff > Math.PI) diff -= Math.PI * 2;
     while (diff < -Math.PI) diff += Math.PI * 2;
     this.group.rotation.y += diff * Math.min(1, dt * 14);
+  }
+
+  /**
+   * Releases per-instance materials and speech-bubble CanvasTexture cleanly on character despawn.
+   * Shared module-level geometries are intentionally preserved for reuse across future shoppers.
+   */
+  public dispose(): void {
+    this.skinMat.dispose();
+    this.shirtMat.dispose();
+    this.pantsMat.dispose();
+    if (this.bubbleSprite) {
+      const mat = this.bubbleSprite.material as THREE.SpriteMaterial;
+      mat.map?.dispose();
+      mat.dispose();
+      this.bubbleSprite = null;
+    }
+    if (this.turboRing) {
+      this.turboRing.geometry.dispose();
+      (this.turboRing.material as THREE.Material).dispose();
+      this.turboRing = null;
+    }
+    this.carryAnchor.clear();
+    this.carriedMeshes.length = 0;
   }
 }

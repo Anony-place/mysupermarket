@@ -1,18 +1,46 @@
 /**
- * Official CrazyGames HTML5 SDK v3 Bridge (with Poki & standalone local preview fallback).
- * Implements:
- *  - Async SDK.init() + loadingStart/loadingStop + gameplayStart/gameplayStop + happytime
- *  - Platform audio mute priority (SDK.game.settings.muteAudio + ?muteAudio=true QA parameter)
- *  - Rewarded & cooldown-gated Midgame ads with mandatory pause + mute callbacks
- *  - CrazyGames Cloud Save (SDK.data.getItem/setItem) with resilient localStorage mirroring
+ * Official CrazyGames HTML5 SDK v3 Bridge (with Poki & standalone safe fallback).
+ * Strictly compliant with CrazyGames SDK v3 & Basic Launch (ads disabled) requirements:
+ *  - Explicit async SDK.init() before touching any SDK sub-module or getter
+ *  - loadingStart/loadingStop, gameplayStart/gameplayStop, happytime (throttled)
+ *  - Strict platform mute priority (SDK.game.settings.muteAudio + ?muteAudio=true)
+ *  - Basic Launch & adblock awareness: detects adsDisabled / adblock / ?basicLaunch=true,
+ *    hides non-functional rewarded-ad CTAs, and NEVER grants rewards without adFinished
+ *  - Single-flight ad lock prevents duplicate ad requests and duplicate reward grants
+ *  - Rewarded ads reset midgame cooldown (~180s) per official CrazyGames ad spacing rules
+ *  - CrazyGames Cloud Save (SDK.data) with localStorage mirroring & lossless progress reconciliation
  */
 
-export const MIDGAME_AD_COOLDOWN_MS = 180_000; // 3 minutes minimum between natural midgame breaks
+export const MIDGAME_AD_COOLDOWN_MS = 180_000; // 3 minutes minimum between ad breaks
+
+export type CrazyGamesAdErrorCode =
+  | 'adsDisabled'
+  | 'unfilled'
+  | 'adblock'
+  | 'adCooldown'
+  | 'other';
+
+export type AdAvailability =
+  | 'available'
+  | 'disabled_basic_launch'
+  | 'adblock'
+  | 'unavailable_external';
+
+export interface RewardedAdResult {
+  outcome: 'rewarded' | 'disabled' | 'error';
+  errorCode?: CrazyGamesAdErrorCode;
+  grantId?: number;
+}
+
+interface CrazyGamesAdErrorPayload {
+  code?: string;
+  message?: string;
+}
 
 interface CrazyGamesAdCallbacks {
   adStarted?: () => void;
   adFinished?: () => void;
-  adError?: (error: unknown) => void;
+  adError?: (error: unknown, errorData?: CrazyGamesAdErrorPayload) => void;
 }
 
 interface CrazyGamesSettings {
@@ -35,7 +63,7 @@ interface CrazyGamesSDKv3 {
   };
   ad?: {
     requestAd?: (type: 'midgame' | 'rewarded', callbacks?: CrazyGamesAdCallbacks) => void;
-    hasAdblock?: () => Promise<boolean>;
+    hasAdblock?: (cb?: (err: unknown, result?: boolean) => void) => Promise<boolean> | void;
   };
   data?: {
     getItem?: (key: string) => string | null;
@@ -52,17 +80,18 @@ interface PokiSDKLike {
 }
 
 export interface AdLifecycleHooks {
+  onAdRequested?: () => void;
   onAdStart: () => void;
   onAdEnd: () => void;
 }
-
-export type RewardedAdOutcome = 'rewarded' | 'fallback_preview' | 'error';
 
 export interface SaveProgressComparable {
   unlockedZones: unknown[];
   totalRevenue: number;
   customersServed: number;
   cash: number;
+  level?: number;
+  upgrades?: Record<string, number>;
 }
 
 /**
@@ -87,6 +116,60 @@ export function isMidgameAdReady(
 }
 
 /**
+ * Normalizes CrazyGames SDK v3 adError(error, errorData) payloads into canonical codes.
+ */
+export function parseCrazyGamesAdErrorCode(
+  error: unknown,
+  errorData?: unknown,
+): CrazyGamesAdErrorCode {
+  const candidates: string[] = [];
+  const collect = (v: unknown) => {
+    if (!v) return;
+    if (typeof v === 'string') {
+      candidates.push(v);
+    } else if (typeof v === 'object') {
+      const obj = v as Record<string, unknown>;
+      if (typeof obj.code === 'string') candidates.push(obj.code);
+      if (typeof obj.message === 'string') candidates.push(obj.message);
+    }
+  };
+  collect(errorData);
+  collect(error);
+
+  const joined = candidates.join(' ').toLowerCase();
+  if (joined.includes('adsdisabled') || joined.includes('basiclaunch') || joined.includes('kids')) {
+    return 'adsDisabled';
+  }
+  if (joined.includes('adblock')) return 'adblock';
+  if (joined.includes('cooldown')) return 'adCooldown';
+  if (joined.includes('unfilled') || joined.includes('no ad')) return 'unfilled';
+  return 'other';
+}
+
+/**
+ * Computes whether rewarded/interstitial ads are genuinely deliverable in the current session.
+ * During CrazyGames Basic Launch (adsDisabled) or outside CrazyGames, returns non-'available'
+ * so the UI never displays dead/broken ad buttons.
+ */
+export function computeAdsAvailability(params: {
+  insideCrazyGames: boolean;
+  adsDisabledByPlatform: boolean;
+  adblockDetected: boolean;
+  forcedBasicLaunchFlag: boolean;
+}): AdAvailability {
+  if (params.forcedBasicLaunchFlag || params.adsDisabledByPlatform) {
+    return 'disabled_basic_launch';
+  }
+  if (!params.insideCrazyGames) {
+    return 'unavailable_external';
+  }
+  if (params.adblockDetected) {
+    return 'adblock';
+  }
+  return 'available';
+}
+
+/**
  * Pure Cloud Save reconciliation: picks whichever valid snapshot represents more gameplay progress.
  */
 export function pickBetterSaveSnapshot<T extends SaveProgressComparable>(
@@ -97,8 +180,13 @@ export function pickBetterSaveSnapshot<T extends SaveProgressComparable>(
   if (!localSave) return cloudSave;
   if (!cloudSave) return localSave;
 
+  const upgradeSum = (s: T): number =>
+    s.upgrades ? Object.values(s.upgrades).reduce((acc, v) => acc + (Number(v) || 0), 0) : 0;
+
   const score = (s: T): number =>
     s.unlockedZones.length * 100_000 +
+    upgradeSum(s) * 25_000 +
+    (s.level ?? 1) * 5_000 +
     s.customersServed * 1_000 +
     Math.floor(s.totalRevenue) +
     Math.floor(s.cash * 0.1);
@@ -121,25 +209,33 @@ export function shouldInitCrazyGamesSDK(
   if (isCrazyHost) return true;
   const isLocalHost =
     hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
-  if (isLocalHost && !inIframe) return true;
-  return !inIframe && isLocalHost;
+  return isLocalHost && !inIframe;
 }
 
 class PortalSDKBridge {
   private initialized = false;
   private initPromise: Promise<void> | null = null;
   private crazyGamesActive = false;
+  private environmentName: string = 'standalone';
   private gameplayActive = false;
   private platformMuted = false;
+  private adRequestPending = false;
   private adInProgress = false;
+  private adsDisabledByPlatform = false;
+  private adblockDetected = false;
   private lastMidgameAdMs = 0;
   private lastHappytimeMs = 0;
+  private nextRewardGrantId = 1;
   private sessionStartMs = Date.now();
   private muteListeners = new Set<(platformMuted: boolean) => void>();
+  private adsStateListeners = new Set<(availability: AdAvailability) => void>();
 
   private getCrazyGames(): CrazyGamesSDKv3 | null {
     try {
-      const w = typeof window !== 'undefined' ? (window as unknown as { CrazyGames?: { SDK?: CrazyGamesSDKv3 } }) : null;
+      const w =
+        typeof window !== 'undefined'
+          ? (window as unknown as { CrazyGames?: { SDK?: CrazyGamesSDKv3 } })
+          : null;
       return w?.CrazyGames?.SDK ?? null;
     } catch {
       return null;
@@ -148,20 +244,43 @@ class PortalSDKBridge {
 
   private getPoki(): PokiSDKLike | null {
     try {
-      const w = typeof window !== 'undefined' ? (window as unknown as { PokiSDK?: PokiSDKLike }) : null;
+      const w =
+        typeof window !== 'undefined'
+          ? (window as unknown as { PokiSDK?: PokiSDKLike })
+          : null;
       return w?.PokiSDK ?? null;
     } catch {
       return null;
     }
   }
 
-  private readQueryMuteAudio(): boolean {
+  private readQueryFlag(name: string): boolean {
     try {
       if (typeof window === 'undefined') return false;
       const params = new URLSearchParams(window.location.search);
-      return params.get('muteAudio') === 'true' || params.get('muteAudio') === '1';
+      const val = params.get(name);
+      return val === 'true' || val === '1';
     } catch {
       return false;
+    }
+  }
+
+  private readQueryMuteAudio(): boolean {
+    return this.readQueryFlag('muteAudio');
+  }
+
+  private isForcedBasicLaunch(): boolean {
+    return this.readQueryFlag('basicLaunch') || this.readQueryFlag('adsDisabled');
+  }
+
+  private notifyAdsStateChanged(): void {
+    const state = this.getAdsAvailability();
+    for (const listener of this.adsStateListeners) {
+      try {
+        listener(state);
+      } catch {
+        // Ignore subscriber errors
+      }
     }
   }
 
@@ -175,6 +294,32 @@ class PortalSDKBridge {
       } catch {
         // Ignore subscriber errors
       }
+    }
+  }
+
+  private async probeAdblock(sdk: CrazyGamesSDKv3): Promise<boolean> {
+    if (!sdk.ad?.hasAdblock) return false;
+    try {
+      const result = await Promise.race<boolean>([
+        new Promise<boolean>((resolve) => {
+          try {
+            const maybePromise = sdk.ad!.hasAdblock!((err, res) => {
+              resolve(!err && Boolean(res));
+            });
+            if (maybePromise && typeof (maybePromise as Promise<boolean>).then === 'function') {
+              (maybePromise as Promise<boolean>)
+                .then((res) => resolve(Boolean(res)))
+                .catch(() => resolve(false));
+            }
+          } catch {
+            resolve(false);
+          }
+        }),
+        new Promise<boolean>((resolve) => window.setTimeout(() => resolve(false), 1800)),
+      ]);
+      return result;
+    } catch {
+      return false;
     }
   }
 
@@ -198,7 +343,9 @@ class PortalSDKBridge {
 
       if (!shouldInitCrazyGamesSDK(hostname, referrer, inIframe)) {
         this.crazyGamesActive = false;
+        this.environmentName = 'standalone';
         this.initialized = true;
+        this.notifyAdsStateChanged();
         return;
       }
 
@@ -207,7 +354,7 @@ class PortalSDKBridge {
       if (!sdk && typeof window !== 'undefined') {
         const isLikelyPortal = /crazygames/i.test(hostname) || /crazygames/i.test(referrer);
         if (isLikelyPortal) {
-          for (let attempt = 0; attempt < 15 && !sdk; attempt++) {
+          for (let attempt = 0; attempt < 20 && !sdk; attempt++) {
             await new Promise((r) => window.setTimeout(r, 80));
             sdk = this.getCrazyGames();
           }
@@ -228,11 +375,14 @@ class PortalSDKBridge {
           // CRITICAL: Never access sdk.environment / sdk.game / sdk.data if sdk.init() did not resolve!
           if (!sdkInitResolved) {
             this.crazyGamesActive = false;
+            this.environmentName = 'timeout';
             this.initialized = true;
+            this.notifyAdsStateChanged();
             return;
           }
 
           const env = sdk.environment ?? 'disabled';
+          this.environmentName = env;
           this.crazyGamesActive = env !== 'disabled';
 
           if (this.crazyGamesActive) {
@@ -245,18 +395,22 @@ class PortalSDKBridge {
                 this.setPlatformMuted(settings.muteAudio);
               }
             });
+            // Non-blocking adblock detection
+            this.adblockDetected = await this.probeAdblock(sdk);
             sdk.game?.loadingStop?.();
-            // If gameplay started while SDK was initializing, flush gameplayStart now
+            // Flush gameplayStart if player entered active gameplay while SDK was initializing
             if (this.gameplayActive && !this.adInProgress) {
               sdk.game?.gameplayStart?.();
             }
           }
         } catch {
           this.crazyGamesActive = false;
+          this.environmentName = 'error';
         }
       }
 
       this.initialized = true;
+      this.notifyAdsStateChanged();
     })();
 
     return this.initPromise;
@@ -266,8 +420,25 @@ class PortalSDKBridge {
     return this.initialized;
   }
 
+  public getEnvironment(): string {
+    return this.environmentName;
+  }
+
   public isInsideCrazyGames(): boolean {
     return this.crazyGamesActive && Boolean(this.getCrazyGames());
+  }
+
+  public getAdsAvailability(): AdAvailability {
+    return computeAdsAvailability({
+      insideCrazyGames: this.isInsideCrazyGames(),
+      adsDisabledByPlatform: this.adsDisabledByPlatform,
+      adblockDetected: this.adblockDetected,
+      forcedBasicLaunchFlag: this.isForcedBasicLaunch(),
+    });
+  }
+
+  public canShowRewardedAds(): boolean {
+    return this.getAdsAvailability() === 'available' && !this.adRequestPending && !this.adInProgress;
   }
 
   public isPlatformMuted(): boolean {
@@ -278,6 +449,10 @@ class PortalSDKBridge {
     return this.adInProgress;
   }
 
+  public isAdBusy(): boolean {
+    return this.adRequestPending || this.adInProgress;
+  }
+
   public onMuteChange(listener: (platformMuted: boolean) => void): () => void {
     this.muteListeners.add(listener);
     return () => {
@@ -285,8 +460,15 @@ class PortalSDKBridge {
     };
   }
 
+  public onAdsStateChange(listener: (availability: AdAvailability) => void): () => void {
+    this.adsStateListeners.add(listener);
+    return () => {
+      this.adsStateListeners.delete(listener);
+    };
+  }
+
   public gameplayStart(): void {
-    if (this.gameplayActive || this.adInProgress) return;
+    if (this.gameplayActive || this.adInProgress || this.adRequestPending) return;
     this.gameplayActive = true;
     try {
       if (this.crazyGamesActive) {
@@ -326,61 +508,97 @@ class PortalSDKBridge {
   }
 
   /**
-   * Requests a CrazyGames Rewarded Ad (pausing simulation & muting audio cleanly).
-   * Falls back to 'fallback_preview' when running outside CrazyGames so local players aren't blocked.
+   * Requests a CrazyGames Rewarded Ad.
+   * STRICT RULES:
+   *  - Never grants a reward without an explicit SDK `adFinished` callback.
+   *  - Single-flight lock prevents duplicate requests & duplicate reward grants.
+   *  - During Basic Launch (`adsDisabled` / `?basicLaunch=true`) or adblock, returns `'disabled'` cleanly
+   *    and marks ads unavailable so UI hides non-functional ad buttons immediately.
    */
-  public requestRewardedAd(hooks: AdLifecycleHooks): Promise<RewardedAdOutcome> {
-    if (this.adInProgress) return Promise.resolve('error');
+  public requestRewardedAd(hooks: AdLifecycleHooks): Promise<RewardedAdResult> {
+    if (this.adRequestPending || this.adInProgress) {
+      return Promise.resolve({ outcome: 'error', errorCode: 'other' });
+    }
+    const availability = this.getAdsAvailability();
     const sdk = this.getCrazyGames();
-    if (!this.crazyGamesActive || !sdk?.ad?.requestAd) {
-      return Promise.resolve('fallback_preview');
+    if (availability !== 'available' || !sdk?.ad?.requestAd) {
+      return Promise.resolve({
+        outcome: 'disabled',
+        errorCode: availability === 'adblock' ? 'adblock' : 'adsDisabled',
+      });
     }
 
-    this.adInProgress = true;
+    this.adRequestPending = true;
+    hooks.onAdRequested?.();
+    const grantId = this.nextRewardGrantId++;
     let settled = false;
+
     const finish = (
-      resolve: (outcome: RewardedAdOutcome) => void,
-      outcome: RewardedAdOutcome,
+      resolve: (result: RewardedAdResult) => void,
+      result: RewardedAdResult,
     ) => {
       if (settled) return;
       settled = true;
+      this.adRequestPending = false;
       this.adInProgress = false;
       hooks.onAdEnd();
-      resolve(outcome);
+      resolve(result);
     };
 
-    return new Promise<RewardedAdOutcome>((resolve) => {
-      const safetyTimer = window.setTimeout(() => finish(resolve, 'error'), 45_000);
+    return new Promise<RewardedAdResult>((resolve) => {
+      const safetyTimer = window.setTimeout(
+        () => finish(resolve, { outcome: 'error', errorCode: 'other' }),
+        45_000,
+      );
       try {
         sdk.ad!.requestAd!('rewarded', {
           adStarted: () => {
+            if (settled) return;
+            this.adInProgress = true;
             this.gameplayStop();
             hooks.onAdStart();
           },
           adFinished: () => {
             window.clearTimeout(safetyTimer);
-            finish(resolve, 'rewarded');
+            // Watching a rewarded ad resets the midgame ad cooldown per CrazyGames policy
+            this.lastMidgameAdMs = Date.now();
+            finish(resolve, { outcome: 'rewarded', grantId });
           },
-          adError: () => {
+          adError: (error, errorData) => {
             window.clearTimeout(safetyTimer);
-            finish(resolve, 'error');
+            const code = parseCrazyGamesAdErrorCode(error, errorData);
+            if (code === 'adsDisabled') {
+              this.adsDisabledByPlatform = true;
+              this.notifyAdsStateChanged();
+              finish(resolve, { outcome: 'disabled', errorCode: 'adsDisabled' });
+              return;
+            }
+            if (code === 'adblock') {
+              this.adblockDetected = true;
+              this.notifyAdsStateChanged();
+            }
+            finish(resolve, { outcome: 'error', errorCode: code });
           },
         });
       } catch {
         window.clearTimeout(safetyTimer);
-        finish(resolve, 'error');
+        finish(resolve, { outcome: 'error', errorCode: 'other' });
       }
     });
   }
 
   /**
    * Requests a safe cooldown-gated CrazyGames Midgame Ad at natural break points.
+   * Skips cleanly during Basic Launch, adblock, onboarding/tutorial, Rush Hour, or cooldown.
    */
   public requestMidgameAd(
     isOnboardingOrTutorial: boolean,
     isRushHourActive: boolean,
     hooks: AdLifecycleHooks,
   ): Promise<boolean> {
+    if (this.adRequestPending || this.adInProgress) return Promise.resolve(false);
+    if (this.getAdsAvailability() !== 'available') return Promise.resolve(false);
+
     const elapsedSessionMs = Date.now() - this.sessionStartMs;
     const nowMs = Date.now();
     const ready =
@@ -388,19 +606,22 @@ class PortalSDKBridge {
         ? isMidgameAdReady(this.lastMidgameAdMs, nowMs, isOnboardingOrTutorial, isRushHourActive)
         : isMidgameAdReady(0, elapsedSessionMs, isOnboardingOrTutorial, isRushHourActive);
 
-    if (!ready || this.adInProgress) return Promise.resolve(false);
+    if (!ready) return Promise.resolve(false);
 
     const sdk = this.getCrazyGames();
-    this.lastMidgameAdMs = nowMs;
-    if (!this.crazyGamesActive || !sdk?.ad?.requestAd) {
+    if (!sdk?.ad?.requestAd) {
       return Promise.resolve(false);
     }
 
-    this.adInProgress = true;
+    this.lastMidgameAdMs = nowMs;
+    this.adRequestPending = true;
+    hooks.onAdRequested?.();
     let settled = false;
+
     const finish = (resolve: (shown: boolean) => void, shown: boolean) => {
       if (settled) return;
       settled = true;
+      this.adRequestPending = false;
       this.adInProgress = false;
       hooks.onAdEnd();
       resolve(shown);
@@ -411,15 +632,26 @@ class PortalSDKBridge {
       try {
         sdk.ad!.requestAd!('midgame', {
           adStarted: () => {
+            if (settled) return;
+            this.adInProgress = true;
             this.gameplayStop();
             hooks.onAdStart();
           },
           adFinished: () => {
             window.clearTimeout(safetyTimer);
+            this.lastMidgameAdMs = Date.now();
             finish(resolve, true);
           },
-          adError: () => {
+          adError: (error, errorData) => {
             window.clearTimeout(safetyTimer);
+            const code = parseCrazyGamesAdErrorCode(error, errorData);
+            if (code === 'adsDisabled') {
+              this.adsDisabledByPlatform = true;
+              this.notifyAdsStateChanged();
+            } else if (code === 'adblock') {
+              this.adblockDetected = true;
+              this.notifyAdsStateChanged();
+            }
             finish(resolve, false);
           },
         });

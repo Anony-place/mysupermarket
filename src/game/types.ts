@@ -413,6 +413,9 @@ export interface SaveState {
   dailyQuests: DailyQuest[];
   questCounter: number;
   activeDailyPerk: DailyPerkId | null;
+  spotlightDept: DepartmentId | null;
+  comboBundlesSold: number;
+  inspectionsPassed: number;
   muted: boolean;
   musicEnabled: boolean;
 }
@@ -438,6 +441,10 @@ export interface DepartmentHUDSnapshot {
   marginPct: number;
   demandMult: number;
   unitsSold: number;
+  isTrending: boolean;
+  isSpotlight: boolean;
+  effectiveCrateCost: number;
+  wholesaleDiscountPct: number;
 }
 
 export interface EmployeeHUDSnapshot {
@@ -638,6 +645,36 @@ export interface HUDState {
   rushHourMaxSec: number;
   rushHourCooldownSec: number;
   warehouseRefillProgressPct: number;
+  // Supermarket Strategy & Operations (Phase 3)
+  spotlightDept: DepartmentId | null;
+  activeMarketTrend: {
+    id: string;
+    title: string;
+    subtitle: string;
+    accentHex: string;
+    featuredDepts: DepartmentId[];
+    demandMult: number;
+    priceBonusMult: number;
+    wholesaleDiscountPct: number;
+    remainingSec: number;
+    maxSec: number;
+  } | null;
+  nextInspectionSec: number;
+  lastInspection: {
+    grade: 'A+' | 'A' | 'B' | 'C';
+    score: number;
+    cleanScore: number;
+    stockScore: number;
+    serviceScore: number;
+    cashBonus: number;
+    reputationDelta: number;
+    summary: string;
+  } | null;
+  comboBundlesSold: number;
+  inspectionsPassed: number;
+  // CrazyGames SDK v3 / Basic Launch compliance state
+  adsAvailability: 'available' | 'disabled_basic_launch' | 'adblock' | 'unavailable_external';
+  adBusy: boolean;
 }
 
 export interface ColliderBox {
