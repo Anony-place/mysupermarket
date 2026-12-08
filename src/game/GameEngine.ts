@@ -40,8 +40,9 @@ import { SoundEngine } from '../audio/SoundEngine';
 import {
   AdAvailability,
   computeEffectiveMute,
-  pickBetterSaveSnapshot,
+  isDefaultEmptySave,
   portalSDK,
+  resolveSaveConflict,
 } from '../systems/portalSDK';
 import {
   PET_DEFS,
@@ -220,6 +221,9 @@ export class GameEngine {
   private adBusy = false;
   private tabHidden = false;
   private menuOpen = false;
+  private cloudHydrated = false;
+  private allowEmptyOverwrite = false;
+  private lastSaveSyncStatus = 'pending';
   private unsubscribeMute: (() => void) | null = null;
   private unsubscribeAdsState: (() => void) | null = null;
   private activeMarketTrend: ActiveMarketTrendState | null = null;
@@ -389,6 +393,7 @@ export class GameEngine {
       if (this.disposed) return;
       this.syncEffectiveAudioMute();
       this.hydrateFromCloudSave();
+      portalSDK.loadingStop();
       this.emitHUD();
     });
 
@@ -656,6 +661,7 @@ export class GameEngine {
         portalState: {
           sdkInitialized: portalSDK.isInitialized(),
           environment: portalSDK.getEnvironment(),
+          launchMode: portalSDK.getLaunchMode(),
           insideCrazyGames: portalSDK.isInsideCrazyGames(),
           adsAvailability: portalSDK.getAdsAvailability(),
           adBusy: this.adBusy || portalSDK.isAdBusy(),
@@ -668,6 +674,9 @@ export class GameEngine {
           adPaused: this.adPaused,
           tabHidden: this.tabHidden,
           menuOpen: this.menuOpen,
+          cloudHydrated: this.cloudHydrated,
+          lastSaveSyncStatus: this.lastSaveSyncStatus,
+          lifecycleCounts: portalSDK.getLifecycleCounts(),
         },
         playerPos: {
           x: Number(this.playerRig.group.position.x.toFixed(2)),
@@ -699,7 +708,7 @@ export class GameEngine {
 
   private loadSave(): SaveState {
     try {
-      const raw = portalSDK.getCloudItem(SAVE_STORAGE_KEY);
+      const raw = portalSDK.getLocalItem(SAVE_STORAGE_KEY);
       if (!raw) return createInitialSaveState();
       return sanitizeSaveState(JSON.parse(raw));
     } catch {
@@ -708,32 +717,72 @@ export class GameEngine {
   }
 
   private hydrateFromCloudSave(): void {
+    if (!portalSDK.isInsideCrazyGames()) {
+      this.cloudHydrated = true;
+      this.lastSaveSyncStatus = 'standalone_local';
+      return;
+    }
+
     try {
-      const raw = portalSDK.getCloudItem(SAVE_STORAGE_KEY);
-      if (!raw) return;
-      const cloudSave = sanitizeSaveState(JSON.parse(raw));
-      const best = pickBetterSaveSnapshot(this.save, cloudSave);
-      if (!best) return;
-      const merged = reconcileSaveSnapshots(this.save, cloudSave, best);
-      this.save = merged;
-      const skin = getSkinDef(this.save.equippedSkin);
-      this.playerRig.applySkin(skin.shirtColor, skin.pantsColor, skin.hatColor, skin.hatStyle);
-      this.petRig.setPet(this.save.equippedPet);
-      this.ridingScooter = this.save.unlockedZones.includes('vehicle_scooter');
-      this.playerRig.setRidingScooter(this.ridingScooter);
-      this.syncEffectiveAudioMute();
-      this.sound.setMusicEnabled(this.save.musicEnabled);
-      this.applyWorldVisuals();
-      this.syncWorldFromSave();
-      this.persistSave();
+      const cloudRead = portalSDK.getCloudOnlyItem(SAVE_STORAGE_KEY);
+      if (!cloudRead.ok) {
+        this.cloudHydrated = true;
+        this.lastSaveSyncStatus = 'cloud_read_unavailable';
+        return;
+      }
+
+      let cloudSave: SaveState | null = null;
+      if (cloudRead.value) {
+        try {
+          cloudSave = sanitizeSaveState(JSON.parse(cloudRead.value));
+        } catch {
+          cloudSave = null;
+        }
+      }
+
+      const resolution = resolveSaveConflict(this.save, cloudSave, true);
+      this.lastSaveSyncStatus = resolution.reason;
+
+      if (resolution.winner === 'cloud' && resolution.chosen) {
+        const reconciled = reconcileSaveSnapshots(this.save, resolution.chosen, resolution.chosen);
+        this.save = reconciled;
+        const skin = getSkinDef(this.save.equippedSkin);
+        this.playerRig.applySkin(skin.shirtColor, skin.pantsColor, skin.hatColor, skin.hatStyle);
+        this.petRig.setPet(this.save.equippedPet);
+        this.ridingScooter = this.save.unlockedZones.includes('vehicle_scooter');
+        this.playerRig.setRidingScooter(this.ridingScooter);
+        this.syncEffectiveAudioMute();
+        this.sound.setMusicEnabled(this.save.musicEnabled);
+        this.applyWorldVisuals();
+        this.syncWorldFromSave();
+        this.cloudHydrated = true;
+
+        // Only write back to Cloud if reconciliation added account-level unlocks
+        if (JSON.stringify(reconciled) !== JSON.stringify(resolution.chosen)) {
+          this.persistSave();
+        }
+      } else {
+        this.cloudHydrated = true;
+        // Migrate non-empty local progress up to Cloud; NEVER push an untouched default empty save
+        if (!isDefaultEmptySave(this.save)) {
+          this.persistSave();
+        }
+      }
     } catch {
-      // Keep local save safely on malformed cloud payload
+      this.cloudHydrated = true;
+      this.lastSaveSyncStatus = 'cloud_hydrate_error';
     }
   }
 
   private persistSave(): void {
     try {
-      portalSDK.setCloudItem(SAVE_STORAGE_KEY, JSON.stringify(this.save));
+      const insideCrazyGames = portalSDK.isInsideCrazyGames();
+      if (insideCrazyGames) {
+        if (!this.cloudHydrated) return;
+        if (!this.allowEmptyOverwrite && isDefaultEmptySave(this.save)) return;
+      }
+      this.save.updatedAtMs = Date.now();
+      portalSDK.setAuthoritativeItem(SAVE_STORAGE_KEY, JSON.stringify(this.save));
     } catch {
       // Incognito / storage quota safe
     }
@@ -765,7 +814,7 @@ export class GameEngine {
         this.adBusy = false;
         this.adPaused = false;
         this.syncEffectiveAudioMute();
-        if (this.phase === 'playing' && !this.menuOpen && !this.tabHidden) {
+        if (this.phase === 'playing') {
           portalSDK.gameplayStart();
         }
         this.emitHUD();
@@ -858,13 +907,9 @@ export class GameEngine {
     if (hidden) {
       this.clearMovementInput();
       this.syncEffectiveAudioMute();
-      portalSDK.gameplayStop();
     } else {
       this.lastTimestamp = performance.now();
       this.syncEffectiveAudioMute();
-      if (this.phase === 'playing' && !this.menuOpen && !this.adPaused && !this.adBusy) {
-        portalSDK.gameplayStart();
-      }
     }
     this.emitHUD();
   };
@@ -955,7 +1000,7 @@ export class GameEngine {
       portalSDK.gameplayStop();
     } else if (this.phase === 'paused') {
       this.phase = 'playing';
-      if (!this.menuOpen && !this.adPaused && !this.tabHidden) {
+      if (!this.adPaused && !this.adBusy) {
         portalSDK.gameplayStart();
       }
     }
@@ -967,9 +1012,6 @@ export class GameEngine {
     this.menuOpen = open;
     if (open) {
       this.clearMovementInput();
-      portalSDK.gameplayStop();
-    } else if (this.phase === 'playing' && !this.adPaused && !this.adBusy && !this.tabHidden) {
-      portalSDK.gameplayStart();
     }
   }
 
@@ -1691,8 +1733,10 @@ export class GameEngine {
     this.applyWorldVisuals();
     this.syncWorldFromSave();
     this.spawnActiveWorldTraffic();
-    portalSDK.removeCloudItem(SAVE_STORAGE_KEY);
+    portalSDK.removeAuthoritativeItem(SAVE_STORAGE_KEY);
+    this.allowEmptyOverwrite = true;
     this.persistSave();
+    this.allowEmptyOverwrite = false;
     this.phase = 'playing';
     portalSDK.gameplayStart();
     this.emitHUD();
@@ -3344,6 +3388,7 @@ export class GameEngine {
       lastInspection: this.lastInspection ? { ...this.lastInspection } : null,
       comboBundlesSold: this.save.comboBundlesSold,
       inspectionsPassed: this.save.inspectionsPassed,
+      launchMode: portalSDK.getLaunchMode(),
       adsAvailability: portalSDK.getAdsAvailability() as AdAvailability,
       adBusy: this.adBusy || portalSDK.isAdBusy(),
       muted: computeEffectiveMute(this.save.muted, portalSDK.isPlatformMuted()),

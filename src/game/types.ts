@@ -365,6 +365,7 @@ export interface InventoryAlert {
 
 export interface SaveState {
   version: number;
+  updatedAtMs?: number;
   cash: number;
   xp: number;
   level: number;
@@ -673,6 +674,7 @@ export interface HUDState {
   comboBundlesSold: number;
   inspectionsPassed: number;
   // CrazyGames SDK v3 / Basic Launch compliance state
+  launchMode: 'basic' | 'full';
   adsAvailability: 'available' | 'disabled_basic_launch' | 'adblock' | 'unavailable_external';
   adBusy: boolean;
 }

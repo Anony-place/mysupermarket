@@ -70,8 +70,8 @@ export const TitleScreen: React.FC<TitleScreenProps> = ({ hud, onPlay }) => {
             {hasProgress ? `CONTINUE · STAGE ${hud.storeStage.stageNumber}` : 'START FROM ZERO'}
           </button>
 
-          <p className="mt-3 text-[11px] font-bold text-slate-500">
-            WASD / Arrows or Drag anywhere · Build from an empty shop into a 7-Plot Mega-Mall Empire
+          <p className="mt-3 text-[11px] font-bold text-slate-600">
+            Master live Market Trends, dynamic pricing for Deal Hunters &amp; VIPs, Quality Inspections, and 7-Plot Mega-Mall expansion · WASD / Arrows or Drag
           </p>
         </div>
       </div>

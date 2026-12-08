@@ -216,6 +216,20 @@ export function App() {
           onReset={handleReset}
         />
       )}
+
+      {hud?.adBusy && (
+        <div
+          data-testid="ad-loading-overlay"
+          className="pointer-events-auto fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 backdrop-blur-[2px]"
+        >
+          <div className="rounded-2xl border-2 border-slate-900 bg-white px-6 py-4 text-center shadow-[0_6px_0_#0f172a]">
+            <div className="text-sm font-black tracking-wide text-slate-900">LOADING AD...</div>
+            <div className="mt-1 text-xs font-bold text-slate-600">
+              Game paused while ad loads
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

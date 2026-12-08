@@ -1698,6 +1698,7 @@ export function createInitialSaveState(): SaveState {
   const initialWorld = createFreshWorldSnapshot();
   return {
     version: SAVE_VERSION,
+    updatedAtMs: 0,
     cash: 35, // Exact seed capital for Step 1 ($15 Produce Stand) + Step 2 ($20 Checkout #1)!
     xp: 0,
     level: 1,
@@ -2535,6 +2536,7 @@ export function sanitizeSaveState(raw: unknown): SaveState {
 
   return {
     version: SAVE_VERSION,
+    updatedAtMs: Math.floor(clampNonNeg(obj.updatedAtMs, 0)),
     cash: clampNonNeg(obj.cash, fallback.cash),
     xp: clampNonNeg(obj.xp, fallback.xp),
     level,
@@ -2618,9 +2620,10 @@ export function sanitizeSaveState(raw: unknown): SaveState {
 }
 
 /**
- * Lossless Cloud <-> Local save reconciliation:
- * Keeps the higher-progression primary snapshot while preserving monotonic unlocks
- * (worlds, cosmetics, achievements, milestones) from both snapshots so progress is never lost.
+ * Deterministic Cloud <-> Local save reconciliation:
+ * Keeps ALL mutable transactional state (cash, stock, zones, upgrades, quests) strictly
+ * from the winning `preferred` snapshot (zero unsafe field splicing), while retaining
+ * additive account-level unlocks (other worlds' snapshots, cosmetics, achievements, milestones).
  */
 export function reconcileSaveSnapshots(
   localSave: SaveState,
@@ -2628,9 +2631,15 @@ export function reconcileSaveSnapshots(
   preferred: SaveState,
 ): SaveState {
   const other = preferred === localSave ? cloudSave : localSave;
+  const mergedWorldSnapshots: Partial<Record<WorldId, WorldStoreSnapshot>> = {
+    ...(other.worldSnapshots ?? {}),
+    ...(preferred.worldSnapshots ?? {}),
+  };
   return {
     ...preferred,
+    updatedAtMs: Math.max(preferred.updatedAtMs ?? 0, other.updatedAtMs ?? 0),
     unlockedWorlds: Array.from(new Set([...preferred.unlockedWorlds, ...other.unlockedWorlds])),
+    worldSnapshots: mergedWorldSnapshots,
     ownedSkins: Array.from(new Set([...preferred.ownedSkins, ...other.ownedSkins])),
     ownedPets: Array.from(new Set([...preferred.ownedPets, ...other.ownedPets])),
     ownedThemes: Array.from(new Set([...preferred.ownedThemes, ...other.ownedThemes])),

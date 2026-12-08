@@ -913,6 +913,348 @@ test('Phase 3 Supermarket Strategy: Market Trends, Flash Wholesale Discounts, Pr
   assert.ok(gradeC.reputationDelta < 0);
 });
 
+test('CrazyGames SDK v3 PortalSDKBridge: Basic Launch Frame-0 hiding, Full Launch transient retry, single-flight lock, and lifecycle deduplication', async () => {
+  const sdkMod = await import('./portalSDK');
+
+  // Helper to build a realistic mock browser + CrazyGames SDK v3 environment
+  function createMockEnv(opts?: {
+    search?: string;
+    initDelayMs?: number;
+    initReject?: boolean;
+    sdkEnv?: string;
+    adBehavior?: (type: 'midgame' | 'rewarded', cb: Record<string, (...args: unknown[]) => void>) => void;
+    dataThrowOnWrite?: boolean;
+  }) {
+    const calls: string[] = [];
+    const cloudStore = new Map<string, string>();
+    const localStore = new Map<string, string>();
+    let sdkInitCount = 0;
+    let propertyAccessedBeforeInit = false;
+    let initResolved = false;
+
+    const sdk: Record<string, unknown> = {
+      get environment() {
+        if (!initResolved) propertyAccessedBeforeInit = true;
+        return opts?.sdkEnv ?? 'crazygames';
+      },
+      init: () => {
+        sdkInitCount += 1;
+        return new Promise<void>((resolve, reject) => {
+          setTimeout(() => {
+            if (opts?.initReject) {
+              reject(new Error('init_failed'));
+            } else {
+              initResolved = true;
+              resolve();
+            }
+          }, opts?.initDelayMs ?? 10);
+        });
+      },
+      game: {
+        loadingStart: () => calls.push('loadingStart'),
+        loadingStop: () => calls.push('loadingStop'),
+        gameplayStart: () => calls.push('gameplayStart'),
+        gameplayStop: () => calls.push('gameplayStop'),
+        happytime: () => calls.push('happytime'),
+        settings: { muteAudio: false },
+        addSettingsChangeListener: () => {},
+      },
+      ad: {
+        hasAdblock: () => Promise.resolve(false),
+        requestAd: (type: 'midgame' | 'rewarded', cb: Record<string, (...args: unknown[]) => void>) => {
+          calls.push(`requestAd:${type}`);
+          if (opts?.adBehavior) {
+            opts.adBehavior(type, cb);
+          } else {
+            cb.adStarted?.();
+            setTimeout(() => cb.adFinished?.(), 10);
+          }
+        },
+      },
+      data: {
+        getItem: (k: string) => cloudStore.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          if (opts?.dataThrowOnWrite) throw new Error('cloud_write_error');
+          cloudStore.set(k, v);
+        },
+        removeItem: (k: string) => cloudStore.delete(k),
+      },
+    };
+
+    const mockWindow = {
+      location: {
+        hostname: 'games.crazygames.com',
+        search: opts?.search ?? '',
+      },
+      localStorage: {
+        getItem: (k: string) => localStore.get(k) ?? null,
+        setItem: (k: string, v: string) => localStore.set(k, v),
+        removeItem: (k: string) => localStore.delete(k),
+      },
+      CrazyGames: { SDK: sdk },
+    } as unknown as Window & { CrazyGames?: { SDK?: typeof sdk } };
+    (mockWindow as unknown as Record<string, unknown>).self = mockWindow;
+    (mockWindow as unknown as Record<string, unknown>).top = {};
+
+    const mockDoc = {
+      referrer: 'https://www.crazygames.com/',
+      scripts: [],
+    } as unknown as Document;
+
+    return {
+      mockWindow,
+      mockDoc,
+      calls,
+      cloudStore,
+      localStore,
+      getSdkInitCount: () => sdkInitCount,
+      wasAccessedBeforeInit: () => propertyAccessedBeforeInit,
+    };
+  }
+
+  // 1. Basic Launch mode hides ads from Frame 0 WITHOUT relying on query parameters
+  {
+    const env = createMockEnv();
+    const bridge = new sdkMod.PortalSDKBridge({
+      launchMode: 'basic',
+      getWindow: () => env.mockWindow as never,
+      getDocument: () => env.mockDoc,
+    });
+    assert.equal(bridge.getLaunchMode(), 'basic');
+    assert.equal(bridge.getAdsAvailability(), 'disabled_basic_launch');
+
+    // Duplicate init() calls share one promise & never invoke SDK.init() twice
+    await Promise.all([bridge.init(), bridge.init()]);
+    assert.equal(env.getSdkInitCount(), 1);
+    assert.equal(env.wasAccessedBeforeInit(), false);
+    assert.equal(bridge.isInsideCrazyGames(), true);
+    assert.equal(bridge.getAdsAvailability(), 'disabled_basic_launch');
+    assert.equal(bridge.canShowRewardedAds(), false);
+
+    // Rewarded ad request in Basic Launch never calls SDK.ad.requestAd and grants nothing
+    const res = await bridge.requestRewardedAd({ onAdStart: () => {}, onAdEnd: () => {} });
+    assert.equal(res.outcome, 'disabled');
+    assert.equal(res.grantId, undefined);
+    assert.ok(!env.calls.includes('requestAd:rewarded'));
+
+    // Authoritative Data Module: writes go to SDK.data, NOT localStorage
+    const writeTarget = bridge.setAuthoritativeItem('save_key', '{"cash":500}');
+    assert.equal(writeTarget, 'cloud');
+    assert.equal(env.cloudStore.get('save_key'), '{"cash":500}');
+    assert.equal(env.localStore.get('save_key'), undefined);
+
+    // Deduplicated lifecycle events
+    bridge.loadingStart();
+    bridge.loadingStart();
+    bridge.loadingStop();
+    bridge.loadingStop();
+    bridge.gameplayStart();
+    bridge.gameplayStart();
+    bridge.gameplayStop();
+    bridge.gameplayStop();
+    assert.deepEqual(bridge.getLifecycleCounts(), {
+      loadingStart: 1,
+      loadingStop: 1,
+      gameplayStart: 1,
+      gameplayStop: 1,
+    });
+  }
+
+  // 2. Full Launch mode: transient `unfilled` stays retryable, single-flight prevents duplicates,
+  //    `adFinished` grants once, and `adsDisabled` cleanly disables CTAs afterward
+  {
+    let attempt = 0;
+    let pendingFinish: (() => void) | null = null;
+    const env = createMockEnv({
+      adBehavior: (_type, cb) => {
+        attempt += 1;
+        if (attempt === 1) {
+          cb.adError?.('error', { code: 'unfilled', message: 'No ad available right now' });
+        } else if (attempt === 2) {
+          cb.adStarted?.();
+          pendingFinish = () => cb.adFinished?.();
+        } else {
+          cb.adError?.('error', { code: 'adsDisabled', message: 'Ads disabled in Basic Launch' });
+        }
+      },
+    });
+    const bridge = new sdkMod.PortalSDKBridge({
+      launchMode: 'full',
+      getWindow: () => env.mockWindow as never,
+      getDocument: () => env.mockDoc,
+    });
+    await bridge.init();
+    bridge.loadingStop();
+    assert.equal(bridge.getAdsAvailability(), 'available');
+
+    // Attempt 1: transient unfilled error -> must NOT permanently disable ads!
+    const r1 = await bridge.requestRewardedAd({ onAdStart: () => {}, onAdEnd: () => {} });
+    assert.equal(r1.outcome, 'error');
+    assert.equal(r1.errorCode, 'unfilled');
+    assert.equal(bridge.getAdsAvailability(), 'available');
+
+    // Attempt 2: active rewarded ad + concurrent duplicate click blocked by single-flight lock
+    bridge.gameplayStart();
+    let adStartCount = 0;
+    let adEndCount = 0;
+    const p2 = bridge.requestRewardedAd({
+      onAdStart: () => {
+        adStartCount += 1;
+      },
+      onAdEnd: () => {
+        adEndCount += 1;
+      },
+    });
+    const duplicateClick = await bridge.requestRewardedAd({ onAdStart: () => {}, onAdEnd: () => {} });
+    assert.equal(duplicateClick.outcome, 'error');
+    assert.equal(adStartCount, 1);
+    assert.equal(bridge.getLifecycleCounts().gameplayStop, 1);
+
+    // Finish the legitimate ad -> single unique grantId returned
+    pendingFinish!();
+    const r2 = await p2;
+    assert.equal(r2.outcome, 'rewarded');
+    assert.equal(typeof r2.grantId, 'number');
+    assert.equal(adEndCount, 1);
+
+    // Attempt 3: platform returns adsDisabled -> latches disabled_basic_launch & notifies listeners
+    let latestNotified: string | null = null;
+    bridge.onAdsStateChange((state) => {
+      latestNotified = state;
+    });
+    const r3 = await bridge.requestRewardedAd({ onAdStart: () => {}, onAdEnd: () => {} });
+    assert.equal(r3.outcome, 'disabled');
+    assert.equal(r3.errorCode, 'adsDisabled');
+    assert.equal(bridge.getAdsAvailability(), 'disabled_basic_launch');
+    assert.equal(latestNotified, 'disabled_basic_launch');
+  }
+
+  // 3. SDK init timeout never reads SDK properties before init() resolves & falls back cleanly
+  {
+    const env = createMockEnv({ initDelayMs: 200 });
+    const bridge = new sdkMod.PortalSDKBridge({
+      launchMode: 'full',
+      initTimeoutMs: 30,
+      getWindow: () => env.mockWindow as never,
+      getDocument: () => env.mockDoc,
+    });
+    await bridge.init();
+    assert.equal(bridge.isInitialized(), true);
+    assert.equal(bridge.getEnvironment(), 'timeout');
+    assert.equal(bridge.isInsideCrazyGames(), false);
+    assert.equal(env.wasAccessedBeforeInit(), false);
+    assert.equal(bridge.getAdsAvailability(), 'unavailable_external');
+
+    // Standalone fallback writes to localStorage cleanly
+    const writeTarget = bridge.setAuthoritativeItem('save_key', '{"cash":99}');
+    assert.equal(writeTarget, 'local');
+    assert.equal(env.localStore.get('save_key'), '{"cash":99}');
+  }
+
+  // 4. Data Module write failure safely falls back to localStorage so player progress is not lost
+  {
+    const env = createMockEnv({ dataThrowOnWrite: true });
+    const bridge = new sdkMod.PortalSDKBridge({
+      launchMode: 'basic',
+      getWindow: () => env.mockWindow as never,
+      getDocument: () => env.mockDoc,
+    });
+    await bridge.init();
+    const res = bridge.setAuthoritativeItem('save_key', '{"cash":777}');
+    assert.equal(res, 'local');
+    assert.equal(env.localStore.get('save_key'), '{"cash":777}');
+  }
+});
+
+test('Deterministic Cloud Save conflict policy prevents empty overwrites, prefers Cloud on tie, and preserves worldSnapshots safely', async () => {
+  const sdkMod = await import('./portalSDK');
+  const eco = await import('./marketEconomy');
+
+  // 1. Default empty save detected accurately
+  const freshEmpty = createInitialSaveState();
+  assert.equal(sdkMod.isDefaultEmptySave(freshEmpty), true);
+
+  const cloudProgress = createInitialSaveState();
+  cloudProgress.unlockedZones = ['dept_grocery', 'checkout_1'];
+  cloudProgress.cash = 185;
+  cloudProgress.customersServed = 6;
+  cloudProgress.totalRevenue = 240;
+  cloudProgress.updatedAtMs = 1_700_000_000_000;
+  assert.equal(sdkMod.isDefaultEmptySave(cloudProgress), false);
+
+  // Empty local save NEVER overwrites non-empty Cloud Save
+  const emptyVsCloud = sdkMod.resolveSaveConflict(freshEmpty, cloudProgress, true);
+  assert.equal(emptyVsCloud.winner, 'cloud');
+  assert.equal(emptyVsCloud.reason, 'prevent_empty_local_overwrite');
+  assert.equal(emptyVsCloud.chosen, cloudProgress);
+
+  // Non-empty local save migrates cleanly into empty Cloud Save
+  const localVsEmptyCloud = sdkMod.resolveSaveConflict(cloudProgress, freshEmpty, true);
+  assert.equal(localVsEmptyCloud.winner, 'local');
+  assert.equal(localVsEmptyCloud.reason, 'migrate_local_to_empty_cloud');
+
+  // Equal progression score tie favors Cloud authoritatively
+  const equalLocal = { ...cloudProgress, updatedAtMs: 1_700_000_000_000 };
+  const equalCloud = { ...cloudProgress, updatedAtMs: 1_700_000_000_000 };
+  const tieRes = sdkMod.resolveSaveConflict(equalLocal, equalCloud, true);
+  assert.equal(tieRes.winner, 'cloud');
+  assert.equal(tieRes.reason, 'tie_cloud_authoritative');
+
+  // Reconcile preserves worldSnapshots from other snapshot without altering preferred cash/zones
+  const localWithBeach = createInitialSaveState();
+  localWithBeach.cash = 90;
+  localWithBeach.unlockedZones = ['dept_grocery'];
+  localWithBeach.unlockedWorlds = ['suburbs', 'beach'];
+  localWithBeach.worldSnapshots = {
+    beach: {
+      unlockedZones: ['dept_grocery', 'checkout_1'],
+      padProgress: {},
+      shelfStock: { ...localWithBeach.shelfStock },
+      warehouseStock: { ...localWithBeach.warehouseStock },
+      priceTiers: { ...localWithBeach.priceTiers },
+    },
+  };
+
+  const reconciled = eco.reconcileSaveSnapshots(localWithBeach, cloudProgress, cloudProgress);
+  assert.equal(reconciled.cash, 185);
+  assert.deepEqual(reconciled.unlockedZones, ['dept_grocery', 'checkout_1']);
+  assert.ok(reconciled.unlockedWorlds.includes('beach'));
+  assert.deepEqual(reconciled.worldSnapshots.beach?.unlockedZones, ['dept_grocery', 'checkout_1']);
+});
+
+test('Economy transaction guards prevent negative cash, invalid wholesale deductions, and softlocks', async () => {
+  const eco = await import('./marketEconomy');
+  const save = createInitialSaveState();
+  save.cash = 5;
+
+  // Insufficient cash wholesale order does not deduct or go negative
+  const whFail = orderWholesaleCrate(save, 'grocery');
+  assert.equal(whFail.purchased, false);
+  assert.equal(save.cash, 5);
+
+  // Insufficient cash plot expansion fails cleanly
+  save.unlockedZones.push('dept_grocery', 'checkout_1', 'dept_beverages', 'dept_snacks', 'dept_dairy');
+  const plotFail = eco.purchaseExpansionPlot(save, 'expand_bakery');
+  assert.equal(plotFail.purchased, false);
+  assert.equal(save.cash, 5);
+
+  // Unlock pad drain never drops cash below zero
+  const drain = computeUnlockDrain(5, 0, 20, 50, 1.0);
+  assert.equal(drain.deducted, 5);
+  assert.equal(drain.newCash, 0);
+  assert.equal(drain.completed, false);
+  assert.ok(drain.newCash >= 0);
+
+  // Launch mode resolver honors Basic Launch default without query params, and QA overrides cleanly
+  const sdkMod = await import('./portalSDK');
+  assert.equal(sdkMod.resolveLaunchMode(undefined, ''), 'basic');
+  assert.equal(sdkMod.resolveLaunchMode('basic', ''), 'basic');
+  assert.equal(sdkMod.resolveLaunchMode('full', ''), 'full');
+  assert.equal(sdkMod.resolveLaunchMode('basic', '?fullLaunch=true'), 'full');
+  assert.equal(sdkMod.resolveLaunchMode('full', '?basicLaunch=true'), 'basic');
+});
+
+
 
 
 

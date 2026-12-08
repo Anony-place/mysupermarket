@@ -168,14 +168,14 @@ export const HUD: React.FC<HUDProps> = ({
                 data-testid="market-pulse-chip"
                 onClick={() => onOpenOfficeTab('market')}
                 disabled={hud.adBusy}
-                className="hidden cursor-pointer items-center gap-1.5 rounded-2xl border-2 border-slate-900 bg-white px-2.5 py-1.5 text-left shadow-[0_3px_0_#0f172a] transition hover:bg-teal-50 active:translate-y-0.5 md:flex"
+                className="flex cursor-pointer items-center gap-1.5 rounded-2xl border-2 border-slate-900 bg-white px-2 py-1.5 text-left shadow-[0_3px_0_#0f172a] transition hover:bg-teal-50 active:translate-y-0.5 sm:px-2.5"
               >
-                <TrendingUp className="h-4 w-4 shrink-0 text-teal-600" />
-                <div className="max-w-[138px]">
-                  <div className="truncate text-[10px] font-black leading-none text-slate-900">
+                <TrendingUp className="h-3.5 w-3.5 shrink-0 text-teal-600 sm:h-4 sm:w-4" />
+                <div className="max-w-[106px] sm:max-w-[144px]">
+                  <div className="truncate text-[9px] font-black leading-none text-slate-900 sm:text-[10px]">
                     {hud.activeMarketTrend.title}
                   </div>
-                  <div className="mt-0.5 flex items-center gap-1 text-[9px] font-extrabold text-teal-700">
+                  <div className="mt-0.5 flex items-center gap-1 text-[8px] font-extrabold text-teal-700 sm:text-[9px]">
                     <span>-{Math.round(hud.activeMarketTrend.wholesaleDiscountPct * 100)}% CRATES</span>
                     <span>·</span>
                     <span className="tabular-nums">{Math.ceil(hud.activeMarketTrend.remainingSec)}s</span>
