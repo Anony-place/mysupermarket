@@ -1129,26 +1129,29 @@ test('CrazyGames SDK v3 PortalSDKBridge: Basic Launch Frame-0 hiding, Full Launc
     assert.equal(latestNotified, 'disabled_basic_launch');
   }
 
-  // 3. SDK init timeout never reads SDK properties before init() resolves & falls back cleanly
+  // 3. SDK init timeout never reads SDK properties before init() resolves, never caches failure as initialized, & falls back cleanly
   {
-    const env = createMockEnv({ initDelayMs: 200 });
+    const env = createMockEnv({ initDelayMs: 120 });
     const bridge = new sdkMod.PortalSDKBridge({
       launchMode: 'full',
-      initTimeoutMs: 30,
+      initTimeoutMs: 25,
+      maxAutoRetries: 0,
       getWindow: () => env.mockWindow as never,
       getDocument: () => env.mockDoc,
     });
     await bridge.init();
-    assert.equal(bridge.isInitialized(), true);
+    assert.equal(bridge.isInitialized(), false);
+    assert.equal(bridge.getInitStatus(), 'failed');
     assert.equal(bridge.getEnvironment(), 'timeout');
     assert.equal(bridge.isInsideCrazyGames(), false);
     assert.equal(env.wasAccessedBeforeInit(), false);
     assert.equal(bridge.getAdsAvailability(), 'unavailable_external');
 
-    // Standalone fallback writes to localStorage cleanly
+    // Standalone fallback writes to localStorage cleanly while failed
     const writeTarget = bridge.setAuthoritativeItem('save_key', '{"cash":99}');
     assert.equal(writeTarget, 'local');
     assert.equal(env.localStore.get('save_key'), '{"cash":99}');
+    bridge.disposeTimers();
   }
 
   // 4. Data Module write failure safely falls back to localStorage so player progress is not lost
@@ -1156,6 +1159,7 @@ test('CrazyGames SDK v3 PortalSDKBridge: Basic Launch Frame-0 hiding, Full Launc
     const env = createMockEnv({ dataThrowOnWrite: true });
     const bridge = new sdkMod.PortalSDKBridge({
       launchMode: 'basic',
+      maxAutoRetries: 0,
       getWindow: () => env.mockWindow as never,
       getDocument: () => env.mockDoc,
     });
@@ -1163,63 +1167,509 @@ test('CrazyGames SDK v3 PortalSDKBridge: Basic Launch Frame-0 hiding, Full Launc
     const res = bridge.setAuthoritativeItem('save_key', '{"cash":777}');
     assert.equal(res, 'local');
     assert.equal(env.localStore.get('save_key'), '{"cash":777}');
+    bridge.disposeTimers();
   }
 });
 
-test('Deterministic Cloud Save conflict policy prevents empty overwrites, prefers Cloud on tie, and preserves worldSnapshots safely', async () => {
+test('SDK initialization recovery: late script arrival, timeout recovery, rejected init retry, and duplicate init guards', async () => {
+  const sdkMod = await import('./portalSDK');
+
+  function makeWindowHost(sdkObj?: Record<string, unknown>) {
+    const mockWindow: Record<string, unknown> = {
+      location: { hostname: 'games.crazygames.com', search: '' },
+      localStorage: {
+        getItem: () => null,
+        setItem: () => {},
+        removeItem: () => {},
+      },
+      CrazyGames: sdkObj ? { SDK: sdkObj } : undefined,
+    };
+    mockWindow.self = mockWindow;
+    mockWindow.top = {};
+    const mockDoc = { referrer: 'https://www.crazygames.com/', scripts: [] } as unknown as Document;
+    return { mockWindow, mockDoc };
+  }
+
+  // 1. Late script arrival: initial init fails as script_unavailable (not cached as initialized),
+  //    then recovers cleanly on retry once window.CrazyGames.SDK attaches
+  {
+    const { mockWindow, mockDoc } = makeWindowHost(undefined);
+    let sdkInitCalls = 0;
+    let readyEvents = 0;
+    let calledBeforeInit = false;
+    let initDone = false;
+
+    const bridge = new sdkMod.PortalSDKBridge({
+      launchMode: 'basic',
+      scriptWaitTimeoutMs: 25,
+      initTimeoutMs: 100,
+      maxAutoRetries: 0,
+      getWindow: () => mockWindow as never,
+      getDocument: () => mockDoc,
+    });
+    bridge.onReady(() => {
+      readyEvents += 1;
+    });
+
+    await bridge.init();
+    assert.equal(bridge.isInitialized(), false);
+    assert.equal(bridge.getInitStatus(), 'failed');
+    assert.equal(bridge.getEnvironment(), 'script_unavailable');
+
+    // SDK calls before successful init MUST NOT invoke SDK methods
+    bridge.gameplayStart();
+    bridge.loadingStart();
+    bridge.happytime();
+
+    // Script arrives late
+    mockWindow.CrazyGames = {
+      SDK: {
+        get environment() {
+          if (!initDone) calledBeforeInit = true;
+          return 'crazygames';
+        },
+        init: async () => {
+          sdkInitCalls += 1;
+          initDone = true;
+        },
+        game: {
+          loadingStart: () => {
+            if (!initDone) calledBeforeInit = true;
+          },
+          loadingStop: () => {},
+          gameplayStart: () => {
+            if (!initDone) calledBeforeInit = true;
+          },
+          gameplayStop: () => {},
+          happytime: () => {
+            if (!initDone) calledBeforeInit = true;
+          },
+          settings: { muteAudio: false },
+          addSettingsChangeListener: () => {},
+        },
+        data: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+      },
+    };
+
+    const recovered = await bridge.retryInit();
+    assert.equal(recovered, true);
+    assert.equal(bridge.isInitialized(), true);
+    assert.equal(bridge.getInitStatus(), 'ready');
+    assert.equal(sdkInitCalls, 1);
+    assert.equal(readyEvents, 1);
+    assert.equal(calledBeforeInit, false);
+    assert.equal(bridge.getLifecycleCounts().gameplayStart, 1);
+
+    // Duplicate sequential init() / retryInit() after ready NEVER re-calls SDK.init()
+    await bridge.init();
+    await bridge.retryInit();
+    assert.equal(sdkInitCalls, 1);
+    bridge.disposeTimers();
+  }
+
+  // 2. Timeout then late SDK.init() resolution: retry awaits SAME in-flight promise (NEVER calls SDK.init() twice)
+  {
+    let resolveSlowInit!: () => void;
+    let sdkInitCalls = 0;
+    let accessedBeforeResolve = false;
+    let resolved = false;
+
+    const sdk = {
+      get environment() {
+        if (!resolved) accessedBeforeResolve = true;
+        return 'crazygames';
+      },
+      init: () => {
+        sdkInitCalls += 1;
+        return new Promise<void>((resolve) => {
+          resolveSlowInit = () => {
+            resolved = true;
+            resolve();
+          };
+        });
+      },
+      game: {
+        loadingStart: () => {},
+        loadingStop: () => {},
+        gameplayStart: () => {},
+        gameplayStop: () => {},
+        settings: { muteAudio: false },
+        addSettingsChangeListener: () => {},
+      },
+    };
+
+    const { mockWindow, mockDoc } = makeWindowHost(sdk);
+    const bridge = new sdkMod.PortalSDKBridge({
+      launchMode: 'basic',
+      initTimeoutMs: 25,
+      maxAutoRetries: 0,
+      getWindow: () => mockWindow as never,
+      getDocument: () => mockDoc,
+    });
+
+    await bridge.init();
+    assert.equal(bridge.isInitialized(), false);
+    assert.equal(bridge.getInitStatus(), 'failed');
+    assert.equal(bridge.getEnvironment(), 'timeout');
+    assert.equal(accessedBeforeResolve, false);
+    assert.equal(sdkInitCalls, 1);
+
+    // Trigger retry while original SDK.init() finishes 15ms later
+    setTimeout(() => resolveSlowInit(), 15);
+    const recovered = await bridge.retryInit();
+    assert.equal(recovered, true);
+    assert.equal(bridge.isInitialized(), true);
+    assert.equal(bridge.getInitStatus(), 'ready');
+    assert.equal(sdkInitCalls, 1); // Strictly single SDK.init() call!
+    assert.equal(accessedBeforeResolve, false);
+    bridge.disposeTimers();
+  }
+
+  // 3. Rejected SDK.init() is NOT cached as initialized, and subsequent retry succeeds cleanly
+  {
+    let attempt = 0;
+    const sdk = {
+      environment: 'crazygames',
+      init: async () => {
+        attempt += 1;
+        if (attempt === 1) throw new Error('transient_sdk_handshake_error');
+      },
+      game: {
+        loadingStart: () => {},
+        loadingStop: () => {},
+        gameplayStart: () => {},
+        gameplayStop: () => {},
+        settings: { muteAudio: false },
+        addSettingsChangeListener: () => {},
+      },
+    };
+    const { mockWindow, mockDoc } = makeWindowHost(sdk);
+    const bridge = new sdkMod.PortalSDKBridge({
+      launchMode: 'basic',
+      initTimeoutMs: 100,
+      maxAutoRetries: 0,
+      getWindow: () => mockWindow as never,
+      getDocument: () => mockDoc,
+    });
+
+    await bridge.init();
+    assert.equal(bridge.isInitialized(), false);
+    assert.equal(bridge.getInitStatus(), 'failed');
+    assert.equal(bridge.getEnvironment(), 'error');
+    assert.equal(attempt, 1);
+
+    // Retry invokes SDK.init() again and succeeds
+    const ok = await bridge.retryInit();
+    assert.equal(ok, true);
+    assert.equal(bridge.isInitialized(), true);
+    assert.equal(bridge.getInitStatus(), 'ready');
+    assert.equal(attempt, 2);
+
+    // Duplicate concurrent & subsequent init calls do NOT call SDK.init() a 3rd time
+    await Promise.all([bridge.init(), bridge.init(), bridge.retryInit()]);
+    assert.equal(attempt, 2);
+    bridge.disposeTimers();
+  }
+
+  // 4. Bounded automatic retry recovers automatically after late script arrival
+  {
+    const { mockWindow, mockDoc } = makeWindowHost(undefined);
+    let sdkInitCalls = 0;
+    const bridge = new sdkMod.PortalSDKBridge({
+      launchMode: 'basic',
+      scriptWaitTimeoutMs: 15,
+      initTimeoutMs: 100,
+      maxAutoRetries: 2,
+      autoRetryBaseDelayMs: 25,
+      getWindow: () => mockWindow as never,
+      getDocument: () => mockDoc,
+    });
+
+    await bridge.init();
+    assert.equal(bridge.getInitStatus(), 'failed');
+
+    // Attach SDK before auto-retry fires
+    mockWindow.CrazyGames = {
+      SDK: {
+        environment: 'crazygames',
+        init: async () => {
+          sdkInitCalls += 1;
+        },
+        game: {
+          loadingStart: () => {},
+          loadingStop: () => {},
+          settings: { muteAudio: false },
+          addSettingsChangeListener: () => {},
+        },
+      },
+    };
+
+    await new Promise((r) => setTimeout(r, 80));
+    assert.equal(bridge.isInitialized(), true);
+    assert.equal(bridge.getInitStatus(), 'ready');
+    assert.equal(sdkInitCalls, 1);
+    bridge.disposeTimers();
+  }
+});
+
+test('Timestamp-first Cloud Save conflict protection: newer Cloud vs older Local, newer Local vs older Cloud, equal timestamps, empty/corrupt saves, and conflicting worldSnapshots', async () => {
   const sdkMod = await import('./portalSDK');
   const eco = await import('./marketEconomy');
 
-  // 1. Default empty save detected accurately
+  // 1. Newer Cloud Save MUST NOT be overwritten by older Local snapshot even when Local has higher progression score
+  const olderHigherLocal = createInitialSaveState();
+  olderHigherLocal.updatedAtMs = 1_700_000_100_000;
+  olderHigherLocal.unlockedZones = ['dept_grocery', 'checkout_1', 'dept_beverages', 'dept_snacks', 'dept_dairy'];
+  olderHigherLocal.cash = 1200;
+  olderHigherLocal.customersServed = 45;
+  olderHigherLocal.totalRevenue = 3500;
+  olderHigherLocal.ownedSkins = ['classic', 'chef'];
+  olderHigherLocal.ownedPets = ['corgi'];
+  olderHigherLocal.ownedThemes = ['classic_teal', 'coral_resort'];
+  olderHigherLocal.claimedAchievements = ['first_checkout'];
+  olderHigherLocal.claimedStageMilestones = [1, 2];
+  olderHigherLocal.claimedStarMilestones = [2];
+  olderHigherLocal.comboBundlesSold = 9;
+  olderHigherLocal.inspectionsPassed = 4;
+  olderHigherLocal.unlockedWorlds = ['suburbs', 'beach', 'skyline'];
+
+  const newerLowerCloud = createInitialSaveState();
+  newerLowerCloud.updatedAtMs = 1_700_000_500_000; // Strictly newer!
+  newerLowerCloud.unlockedZones = ['dept_grocery', 'checkout_1'];
+  newerLowerCloud.cash = 210;
+  newerLowerCloud.customersServed = 8;
+  newerLowerCloud.totalRevenue = 420;
+  newerLowerCloud.ownedSkins = ['classic', 'royal'];
+  newerLowerCloud.ownedPets = ['drone'];
+  newerLowerCloud.ownedThemes = ['classic_teal', 'royal_gold'];
+  newerLowerCloud.claimedAchievements = ['drive_thru_king'];
+  newerLowerCloud.claimedStageMilestones = [1];
+  newerLowerCloud.claimedStarMilestones = [3];
+  newerLowerCloud.comboBundlesSold = 3;
+  newerLowerCloud.inspectionsPassed = 6;
+  newerLowerCloud.unlockedWorlds = ['suburbs', 'beach'];
+
+  const newerCloudRes = sdkMod.resolveSaveConflict(olderHigherLocal, newerLowerCloud, true);
+  assert.equal(newerCloudRes.winner, 'cloud');
+  assert.equal(newerCloudRes.reason, 'cloud_newer_timestamp');
+  assert.equal(newerCloudRes.chosen, newerLowerCloud);
+
+  // Reconcile preserves Cloud transactional fields & tested account-level unlocks from both
+  const reconciledNewerCloud = eco.reconcileSaveSnapshots(
+    olderHigherLocal,
+    newerLowerCloud,
+    newerCloudRes.chosen!,
+  );
+  assert.equal(reconciledNewerCloud.cash, 210);
+  assert.deepEqual(reconciledNewerCloud.unlockedZones, ['dept_grocery', 'checkout_1']);
+  assert.equal(reconciledNewerCloud.customersServed, 8);
+  assert.equal(reconciledNewerCloud.totalRevenue, 420);
+  assert.deepEqual(reconciledNewerCloud.ownedSkins.sort(), ['chef', 'classic', 'royal']);
+  assert.deepEqual(reconciledNewerCloud.ownedPets.sort(), ['corgi', 'drone']);
+  assert.deepEqual(reconciledNewerCloud.ownedThemes.sort(), ['classic_teal', 'coral_resort', 'royal_gold']);
+  assert.deepEqual(reconciledNewerCloud.claimedAchievements.sort(), ['drive_thru_king', 'first_checkout']);
+  assert.deepEqual(reconciledNewerCloud.claimedStageMilestones.sort(), [1, 2]);
+  assert.deepEqual(reconciledNewerCloud.claimedStarMilestones.sort(), [2, 3]);
+  assert.equal(reconciledNewerCloud.comboBundlesSold, 9);
+  assert.equal(reconciledNewerCloud.inspectionsPassed, 6);
+  assert.deepEqual(reconciledNewerCloud.unlockedWorlds.sort(), ['beach', 'skyline', 'suburbs']);
+
+  // 2. Newer Local vs Older Cloud: newer Local wins cleanly
+  const newerLocal = { ...newerLowerCloud, updatedAtMs: 1_700_000_900_000, cash: 333 };
+  const olderCloud = { ...olderHigherLocal, updatedAtMs: 1_700_000_200_000, cash: 999 };
+  const newerLocalRes = sdkMod.resolveSaveConflict(newerLocal, olderCloud, true);
+  assert.equal(newerLocalRes.winner, 'local');
+  assert.equal(newerLocalRes.reason, 'local_newer_timestamp');
+  assert.equal(newerLocalRes.chosen?.cash, 333);
+
+  // 3. Equal timestamps: higher progression wins; identical progress favors Cloud authoritatively
+  const eqTsLocalHigh = { ...olderHigherLocal, updatedAtMs: 1_700_000_500_000 };
+  const eqTsCloudLow = { ...newerLowerCloud, updatedAtMs: 1_700_000_500_000 };
+  const eqProgRes = sdkMod.resolveSaveConflict(eqTsLocalHigh, eqTsCloudLow, true);
+  assert.equal(eqProgRes.winner, 'local');
+  assert.equal(eqProgRes.reason, 'equal_timestamp_local_higher_progress');
+
+  const eqIdenticalLocal = { ...newerLowerCloud, updatedAtMs: 1_700_000_500_000 };
+  const eqIdenticalCloud = { ...newerLowerCloud, updatedAtMs: 1_700_000_500_000 };
+  const eqTieRes = sdkMod.resolveSaveConflict(eqIdenticalLocal, eqIdenticalCloud, true);
+  assert.equal(eqTieRes.winner, 'cloud');
+  assert.equal(eqTieRes.reason, 'equal_timestamp_tie_cloud_authoritative');
+
+  // 4. Empty save protection & legacy untimestamped recovery
   const freshEmpty = createInitialSaveState();
   assert.equal(sdkMod.isDefaultEmptySave(freshEmpty), true);
+  assert.equal(sdkMod.resolveSaveConflict(freshEmpty, newerLowerCloud, true).reason, 'prevent_empty_local_overwrite');
+  assert.equal(sdkMod.resolveSaveConflict(newerLowerCloud, freshEmpty, true).reason, 'migrate_local_to_empty_cloud');
 
-  const cloudProgress = createInitialSaveState();
-  cloudProgress.unlockedZones = ['dept_grocery', 'checkout_1'];
-  cloudProgress.cash = 185;
-  cloudProgress.customersServed = 6;
-  cloudProgress.totalRevenue = 240;
-  cloudProgress.updatedAtMs = 1_700_000_000_000;
-  assert.equal(sdkMod.isDefaultEmptySave(cloudProgress), false);
+  const legacyUntimestampedLocal = { ...olderHigherLocal, updatedAtMs: 0 };
+  assert.equal(
+    sdkMod.resolveSaveConflict(legacyUntimestampedLocal, newerLowerCloud, true).reason,
+    'cloud_timestamped_over_legacy_local',
+  );
 
-  // Empty local save NEVER overwrites non-empty Cloud Save
-  const emptyVsCloud = sdkMod.resolveSaveConflict(freshEmpty, cloudProgress, true);
-  assert.equal(emptyVsCloud.winner, 'cloud');
-  assert.equal(emptyVsCloud.reason, 'prevent_empty_local_overwrite');
-  assert.equal(emptyVsCloud.chosen, cloudProgress);
+  // 5. Corrupt save payloads return null from parseRawSaveJson and never overwrite valid saves
+  assert.equal(sdkMod.parseRawSaveJson('{not valid json'), null);
+  assert.equal(sdkMod.parseRawSaveJson('[1,2,3]'), null);
+  assert.equal(sdkMod.parseRawSaveJson('"plain string"'), null);
+  assert.equal(sdkMod.parseRawSaveJson(''), null);
+  assert.equal(sdkMod.resolveSaveConflict(null, newerLowerCloud, true).winner, 'cloud');
+  assert.equal(sdkMod.resolveSaveConflict(newerLowerCloud, null, true).winner, 'local');
 
-  // Non-empty local save migrates cleanly into empty Cloud Save
-  const localVsEmptyCloud = sdkMod.resolveSaveConflict(cloudProgress, freshEmpty, true);
-  assert.equal(localVsEmptyCloud.winner, 'local');
-  assert.equal(localVsEmptyCloud.reason, 'migrate_local_to_empty_cloud');
-
-  // Equal progression score tie favors Cloud authoritatively
-  const equalLocal = { ...cloudProgress, updatedAtMs: 1_700_000_000_000 };
-  const equalCloud = { ...cloudProgress, updatedAtMs: 1_700_000_000_000 };
-  const tieRes = sdkMod.resolveSaveConflict(equalLocal, equalCloud, true);
-  assert.equal(tieRes.winner, 'cloud');
-  assert.equal(tieRes.reason, 'tie_cloud_authoritative');
-
-  // Reconcile preserves worldSnapshots from other snapshot without altering preferred cash/zones
-  const localWithBeach = createInitialSaveState();
-  localWithBeach.cash = 90;
-  localWithBeach.unlockedZones = ['dept_grocery'];
-  localWithBeach.unlockedWorlds = ['suburbs', 'beach'];
-  localWithBeach.worldSnapshots = {
+  // 6. Conflicting worldSnapshots: preferred wins for shared inactive world (beach),
+  //    other-only world (skyline) is deep-cloned without mutating source
+  newerLowerCloud.worldSnapshots = {
     beach: {
+      unlockedZones: ['dept_grocery'],
+      padProgress: { checkout_1: 10 },
+      shelfStock: { ...newerLowerCloud.shelfStock, grocery: 4 },
+      warehouseStock: { ...newerLowerCloud.warehouseStock },
+      priceTiers: { ...newerLowerCloud.priceTiers, grocery: 'premium' },
+    },
+  };
+  olderHigherLocal.worldSnapshots = {
+    beach: {
+      unlockedZones: ['dept_grocery', 'checkout_1', 'dept_beverages'],
+      padProgress: {},
+      shelfStock: { ...olderHigherLocal.shelfStock, grocery: 9 },
+      warehouseStock: { ...olderHigherLocal.warehouseStock },
+      priceTiers: { ...olderHigherLocal.priceTiers, grocery: 'discount' },
+    },
+    skyline: {
       unlockedZones: ['dept_grocery', 'checkout_1'],
       padProgress: {},
-      shelfStock: { ...localWithBeach.shelfStock },
-      warehouseStock: { ...localWithBeach.warehouseStock },
-      priceTiers: { ...localWithBeach.priceTiers },
+      shelfStock: { ...olderHigherLocal.shelfStock, grocery: 7 },
+      warehouseStock: { ...olderHigherLocal.warehouseStock },
+      priceTiers: { ...olderHigherLocal.priceTiers, grocery: 'luxury' },
     },
   };
 
-  const reconciled = eco.reconcileSaveSnapshots(localWithBeach, cloudProgress, cloudProgress);
-  assert.equal(reconciled.cash, 185);
-  assert.deepEqual(reconciled.unlockedZones, ['dept_grocery', 'checkout_1']);
-  assert.ok(reconciled.unlockedWorlds.includes('beach'));
-  assert.deepEqual(reconciled.worldSnapshots.beach?.unlockedZones, ['dept_grocery', 'checkout_1']);
+  const mergedWorlds = eco.reconcileSaveSnapshots(olderHigherLocal, newerLowerCloud, newerLowerCloud);
+  // Conflicting 'beach' snapshot MUST strictly take preferred (Cloud) values!
+  assert.deepEqual(mergedWorlds.worldSnapshots.beach?.unlockedZones, ['dept_grocery']);
+  assert.equal(mergedWorlds.worldSnapshots.beach?.shelfStock.grocery, 4);
+  assert.equal(mergedWorlds.worldSnapshots.beach?.priceTiers.grocery, 'premium');
+  // Non-conflicting 'skyline' snapshot from other is preserved as an independent deep clone!
+  assert.deepEqual(mergedWorlds.worldSnapshots.skyline?.unlockedZones, ['dept_grocery', 'checkout_1']);
+  assert.equal(mergedWorlds.worldSnapshots.skyline?.shelfStock.grocery, 7);
+  mergedWorlds.worldSnapshots.skyline!.unlockedZones.push('dept_beverages');
+  assert.equal(olderHigherLocal.worldSnapshots.skyline!.unlockedZones.length, 2);
+});
+
+test('Upload pack validator checks actual cover pixel dimensions, referenced ZIP assets, backup preservation, and blocks overwrite on failure', async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const pack = await import('../../scripts/pack-crazygames.mjs');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'msm-pack-test-'));
+  try {
+    // Helper to build a minimal valid PNG of exact (width, height) padded > 6 KB so size-only check would be fooled!
+    function writeTestPng(filePath: string, width: number, height: number) {
+      const header = Buffer.alloc(6000, 0);
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(header, 0);
+      header.writeUInt32BE(13, 8);
+      header.write('IHDR', 12, 'ascii');
+      header.writeUInt32BE(width, 16);
+      header.writeUInt32BE(height, 20);
+      fs.writeFileSync(filePath, header);
+    }
+
+    function makeTestZip(zipPath: string, entries: Record<string, string>) {
+      const py = `
+import json, sys, zipfile
+zip_path = sys.argv[1]
+entries = json.loads(sys.argv[2])
+with zipfile.ZipFile(zip_path, 'w', compression=zipfile.ZIP_DEFLATED) as zf:
+    for k, v in entries.items():
+        zf.writestr(k, v)
+`;
+      const res = spawnSync('python3', ['-c', py, zipPath, JSON.stringify(entries)], {
+        encoding: 'utf8',
+      });
+      assert.equal(res.status, 0, res.stderr);
+    }
+
+    const cover16 = path.join(tmpDir, 'c16.png');
+    const cover23 = path.join(tmpDir, 'c23.png');
+    const cover11 = path.join(tmpDir, 'c11.png');
+    const wrongCover11 = path.join(tmpDir, 'c11-wrong.png');
+    writeTestPng(cover16, 1920, 1080);
+    writeTestPng(cover23, 800, 1200);
+    writeTestPng(cover11, 800, 800);
+    writeTestPng(wrongCover11, 640, 640); // Valid PNG > 5 KB, WRONG dimensions!
+
+    // 1. Cover dimension parser reads actual dimensions and rejects mismatch even when file size is large
+    assert.deepEqual(pack.readImageDimensions(cover16), { width: 1920, height: 1080, format: 'png' });
+    assert.throws(
+      () =>
+        pack.validateCoverDimensions([
+          { path: cover16, width: 1920, height: 1080 },
+          { path: cover23, width: 800, height: 1200 },
+          { path: wrongCover11, width: 800, height: 800 },
+        ]),
+      /dimension mismatch/i,
+    );
+
+    // 2. Missing referenced asset in HTML or JS (including Vite 8 new URL(..., import.meta.url)) fails candidate ZIP validation
+    const missingAssetZip = path.join(tmpDir, 'missing.zip');
+    makeTestZip(missingAssetZip, {
+      'index.html':
+        '<script src="https://sdk.crazygames.com/crazygames-sdk-v3.js"></script><script type="module" src="./assets/app.js"></script><link rel="stylesheet" href="./assets/app.css">',
+      'assets/app.js': 'const hero = new URL(`missing_hero.jpg`, import.meta.url);',
+      'assets/app.css': 'body { color: #000; }',
+    });
+    assert.throws(() => pack.validateCandidateZip(missingAssetZip), /Missing referenced asset/i);
+
+    // 3. Failing promoteValidatedPack NEVER overwrites existing known-good final ZIP
+    const finalZip = path.join(tmpDir, 'final.zip');
+    const backupZip = path.join(tmpDir, 'backup', 'prev.zip');
+    fs.writeFileSync(finalZip, 'PREVIOUS_KNOWN_GOOD_ZIP_CONTENT');
+
+    assert.throws(
+      () =>
+        pack.promoteValidatedPack({
+          candidateZipPath: missingAssetZip,
+          finalZipPath: finalZip,
+          backupZipPath: backupZip,
+          coverFiles: [
+            { path: cover16, width: 1920, height: 1080 },
+            { path: cover23, width: 800, height: 1200 },
+            { path: cover11, width: 800, height: 800 },
+          ],
+        }),
+      /Missing referenced asset/i,
+    );
+    assert.equal(fs.readFileSync(finalZip, 'utf8'), 'PREVIOUS_KNOWN_GOOD_ZIP_CONTENT');
+    assert.equal(fs.existsSync(backupZip), false);
+
+    // 4. Valid candidate ZIP + exact cover dimensions backs up previous known-good ZIP and promotes candidate
+    const validCandidateZip = path.join(tmpDir, 'valid.candidate.zip');
+    makeTestZip(validCandidateZip, {
+      'index.html':
+        '<script src="https://sdk.crazygames.com/crazygames-sdk-v3.js"></script><script type="module" src="./assets/app.js"></script><link rel="stylesheet" href="./assets/app.css">',
+      'assets/app.js': 'const hero = "./assets/hero.jpg";',
+      'assets/app.css': 'body { background: url("./hero.jpg"); }',
+      'assets/hero.jpg': 'FAKE_NONEMPTY_IMAGE_BYTES',
+    });
+
+    const promo = pack.promoteValidatedPack({
+      candidateZipPath: validCandidateZip,
+      finalZipPath: finalZip,
+      backupZipPath: backupZip,
+      coverFiles: [
+        { path: cover16, width: 1920, height: 1080 },
+        { path: cover23, width: 800, height: 1200 },
+        { path: cover11, width: 800, height: 800 },
+      ],
+    });
+    assert.equal(fs.readFileSync(backupZip, 'utf8'), 'PREVIOUS_KNOWN_GOOD_ZIP_CONTENT');
+    assert.equal(fs.existsSync(validCandidateZip), false);
+    assert.ok(promo.zipReport.referencedAssets.includes('assets/hero.jpg'));
+    assert.equal(promo.coverReport.length, 3);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('Economy transaction guards prevent negative cash, invalid wholesale deductions, and softlocks', async () => {
@@ -1253,6 +1703,7 @@ test('Economy transaction guards prevent negative cash, invalid wholesale deduct
   assert.equal(sdkMod.resolveLaunchMode('basic', '?fullLaunch=true'), 'full');
   assert.equal(sdkMod.resolveLaunchMode('full', '?basicLaunch=true'), 'basic');
 });
+
 
 
 

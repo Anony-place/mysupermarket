@@ -1,23 +1,33 @@
 /**
  * Official CrazyGames HTML5 SDK v3 Bridge (with Poki & standalone safe fallback).
- * Strictly compliant with CrazyGames SDK v3, Basic Launch, and Full Launch requirements:
- *  - Explicit single-flight async `await CrazyGames.SDK.init()` before touching any SDK module
- *  - Reliable script-load listener + timeout & clean standalone fallback on slow/failed networks
- *  - Explicit Basic Launch (`VITE_CRAZYGAMES_LAUNCH_MODE=basic`, default) hides rewarded-ad CTAs
- *    from Frame 0 without relying on query parameters; Full Launch (`full`) enables rewarded/midgame ads
- *  - Transient ad errors (`unfilled`, `adCooldown`, `other`) NEVER permanently disable ads;
- *    only platform `adsDisabled` / `adblock` disable ad CTAs
- *  - Single-flight ad lock prevents duplicate ad requests and duplicate reward grants;
- *    NEVER grants rewards without explicit `adFinished`
- *  - Deduplicated `loadingStart`/`loadingStop` and `gameplayStart`/`gameplayStop` lifecycle
- *    (never triggered by browser tab blur/visibility changes)
- *  - Authoritative CrazyGames Data Module (`SDK.data`) inside CrazyGames sessions with
- *    deterministic Cloud <-> Local save conflict resolution and standalone `localStorage` fallback
+ *
+ * Key Guarantees:
+ * 1. SDK Initialization Recovery:
+ *    - Single-flight `SDK.init()` — never calls `SDK.init()` twice while an attempt is in-flight
+ *      or after `SDK.init()` has succeeded.
+ *    - Never reads any SDK property (`environment`, `game`, `ad`, `data`) before `SDK.init()` resolves.
+ *    - Failed attempts (late script arrival, timeout, or rejected `SDK.init()`) are NEVER cached
+ *      as initialized (`isInitialized() === false`), allowing safe manual (`retryInit()`) or bounded
+ *      automatic retry without leaking duplicate initializations.
+ * 2. Basic Launch & Full Launch Monetization:
+ *    - Build-time `VITE_CRAZYGAMES_LAUNCH_MODE` defaults to `'basic'`, hiding rewarded-ad CTAs from
+ *      Frame 0 without relying on query parameters.
+ *    - Transient ad errors (`unfilled`, `adCooldown`, `other`) never permanently disable ads.
+ *    - Single-flight ad lock prevents duplicate requests and duplicate reward grants; never grants
+ *      rewards without explicit `adFinished`.
+ * 3. Lifecycle & Throttle Safety:
+ *    - Deduplicated `loadingStart`/`loadingStop` and 1050ms-coalesced `gameplayStart`/`gameplayStop`
+ *      matching CrazyGames SDK v3's 1000ms throttle rule.
+ * 4. Authoritative Data Module & Deterministic Timestamp-First Conflict Policy:
+ *    - Inside CrazyGames, `SDK.data` is authoritative; outside CrazyGames, `localStorage` is used.
+ *    - See `resolveSaveConflict()` for the documented timestamp-first conflict policy.
  */
 
 export const MIDGAME_AD_COOLDOWN_MS = 180_000; // 3 minutes minimum between ad breaks
 
 export type CrazyGamesLaunchMode = 'basic' | 'full';
+
+export type SDKInitStatus = 'idle' | 'initializing' | 'ready' | 'standalone' | 'failed';
 
 export type CrazyGamesAdErrorCode =
   | 'adsDisabled'
@@ -128,6 +138,8 @@ export interface PortalSDKBridgeOptions {
   scriptWaitTimeoutMs?: number;
   initTimeoutMs?: number;
   adSafetyTimeoutMs?: number;
+  maxAutoRetries?: number;
+  autoRetryBaseDelayMs?: number;
   getWindow?: () => (Window & { CrazyGames?: { SDK?: CrazyGamesSDKv3 }; PokiSDK?: PokiSDKLike }) | null;
   getDocument?: () => Document | null;
 }
@@ -136,7 +148,6 @@ export interface PortalSDKBridgeOptions {
  * Resolves the active CrazyGames launch mode.
  * Build-time `VITE_CRAZYGAMES_LAUNCH_MODE` defaults to `'basic'` so Basic Launch builds
  * NEVER expose non-functional rewarded-ad CTAs without depending on query parameters.
- * Full Launch builds set `VITE_CRAZYGAMES_LAUNCH_MODE=full` (or QA may pass `?fullLaunch=true`).
  */
 export function resolveLaunchMode(
   buildMode?: string,
@@ -186,7 +197,7 @@ export function isMidgameAdReady(
   isRushHourActive: boolean,
 ): boolean {
   if (isOnboardingOrTutorial || isRushHourActive) return false;
-  if (lastMidgameAdMs <= 0) return nowMs >= 90_000; // Wait at least 90s into session before first break
+  if (lastMidgameAdMs <= 0) return nowMs >= 90_000;
   return nowMs - lastMidgameAdMs >= MIDGAME_AD_COOLDOWN_MS;
 }
 
@@ -223,8 +234,6 @@ export function parseCrazyGamesAdErrorCode(
 
 /**
  * Computes whether rewarded/interstitial ads are genuinely deliverable in the current session.
- * In Basic Launch mode (`launchMode === 'basic'`), returns `'disabled_basic_launch'` from frame 0
- * without relying on query parameters or waiting for an ad request to fail.
  */
 export function computeAdsAvailability(params: {
   launchMode?: CrazyGamesLaunchMode;
@@ -263,6 +272,25 @@ function computeSaveProgressScore(s: SaveProgressComparable): number {
   );
 }
 
+function normalizeTimestampMs(ts: unknown): number {
+  return typeof ts === 'number' && Number.isFinite(ts) && ts > 0 ? Math.floor(ts) : 0;
+}
+
+/**
+ * Strictly parses a raw JSON save payload. Returns `null` on missing, invalid JSON,
+ * or non-object payloads so corrupt saves are never mistaken for valid progress.
+ */
+export function parseRawSaveJson(raw: string | null | undefined): Record<string, unknown> | null {
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    return parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Detects an untouched fresh default save so it can NEVER accidentally overwrite real cloud progress.
  */
@@ -286,10 +314,25 @@ export function isDefaultEmptySave(save: SaveProgressComparable | null): boolean
 }
 
 /**
- * Deterministic Cloud <-> Local save conflict policy:
- *  1. An untouched empty default save NEVER beats a non-empty save.
- *  2. Higher gameplay progression score wins (prevents stale overwrite in either direction).
- *  3. On equal progression score: newer `updatedAtMs` wins, with Cloud authoritative on tie.
+ * Deterministic Timestamp-First Cloud <-> Local Save Conflict Policy:
+ *
+ * 1. Presence checks:
+ *    - If both are null -> `'none'` (`both_empty`).
+ *    - If only one is valid (e.g., other is missing or corrupt) -> the valid snapshot wins (`cloud_only` / `local_only`).
+ * 2. Empty-save protection:
+ *    - An untouched default empty local save NEVER overwrites a non-empty Cloud Save (`prevent_empty_local_overwrite`).
+ *    - A non-empty local save migrates cleanly into an untouched empty Cloud Save (`migrate_local_to_empty_cloud`).
+ * 3. Timestamp-first authority (non-empty vs non-empty):
+ *    - When BOTH snapshots have valid `updatedAtMs > 0`:
+ *      - Strictly newer `updatedAtMs` ALWAYS wins (`cloud_newer_timestamp` or `local_newer_timestamp`),
+ *        even if the older snapshot had a higher progression score (prevents stale overwrite after reset/cross-device play).
+ *      - Equal timestamps fall back to progression score (`equal_timestamp_cloud_higher_progress` / `equal_timestamp_local_higher_progress`),
+ *        then Cloud-authoritative tie-break (`equal_timestamp_tie_cloud_authoritative`).
+ *    - Legacy single-timestamp recovery (one snapshot has `updatedAtMs > 0`, other is legacy `0`):
+ *      - Timestamped snapshot wins (`cloud_timestamped_over_legacy_local` / `local_timestamped_over_legacy_cloud`).
+ *    - Dual-legacy fallback (both `updatedAtMs === 0`):
+ *      - Higher progression score wins (`legacy_cloud_higher_progress` / `legacy_local_higher_progress`),
+ *        then Cloud-authoritative tie-break (`legacy_tie_cloud_authoritative`).
  */
 export function resolveSaveConflict<T extends SaveProgressComparable>(
   localSave: T | null,
@@ -315,26 +358,45 @@ export function resolveSaveConflict<T extends SaveProgressComparable>(
     return { winner: 'local', chosen: localSave, reason: 'migrate_local_to_empty_cloud' };
   }
 
+  const cloudTs = normalizeTimestampMs(cloudSave.updatedAtMs);
+  const localTs = normalizeTimestampMs(localSave.updatedAtMs);
   const cloudScore = computeSaveProgressScore(cloudSave);
   const localScore = computeSaveProgressScore(localSave);
-  if (cloudScore > localScore) {
-    return { winner: 'cloud', chosen: cloudSave, reason: 'cloud_higher_progress' };
-  }
-  if (localScore > cloudScore) {
-    return { winner: 'local', chosen: localSave, reason: 'local_higher_progress' };
+
+  if (cloudTs > 0 && localTs > 0) {
+    if (cloudTs > localTs) {
+      return { winner: 'cloud', chosen: cloudSave, reason: 'cloud_newer_timestamp' };
+    }
+    if (localTs > cloudTs) {
+      return { winner: 'local', chosen: localSave, reason: 'local_newer_timestamp' };
+    }
+    if (cloudScore > localScore) {
+      return { winner: 'cloud', chosen: cloudSave, reason: 'equal_timestamp_cloud_higher_progress' };
+    }
+    if (localScore > cloudScore) {
+      return { winner: 'local', chosen: localSave, reason: 'equal_timestamp_local_higher_progress' };
+    }
+    return preferCloudOnTie
+      ? { winner: 'cloud', chosen: cloudSave, reason: 'equal_timestamp_tie_cloud_authoritative' }
+      : { winner: 'local', chosen: localSave, reason: 'equal_timestamp_tie_local_authoritative' };
   }
 
-  const cloudTs = cloudSave.updatedAtMs ?? 0;
-  const localTs = localSave.updatedAtMs ?? 0;
-  if (cloudTs > localTs) {
-    return { winner: 'cloud', chosen: cloudSave, reason: 'cloud_newer_timestamp' };
+  if (cloudTs > 0 && localTs === 0) {
+    return { winner: 'cloud', chosen: cloudSave, reason: 'cloud_timestamped_over_legacy_local' };
   }
-  if (localTs > cloudTs) {
-    return { winner: 'local', chosen: localSave, reason: 'local_newer_timestamp' };
+  if (localTs > 0 && cloudTs === 0) {
+    return { winner: 'local', chosen: localSave, reason: 'local_timestamped_over_legacy_cloud' };
+  }
+
+  if (cloudScore > localScore) {
+    return { winner: 'cloud', chosen: cloudSave, reason: 'legacy_cloud_higher_progress' };
+  }
+  if (localScore > cloudScore) {
+    return { winner: 'local', chosen: localSave, reason: 'legacy_local_higher_progress' };
   }
   return preferCloudOnTie
-    ? { winner: 'cloud', chosen: cloudSave, reason: 'tie_cloud_authoritative' }
-    : { winner: 'local', chosen: localSave, reason: 'tie_local_authoritative' };
+    ? { winner: 'cloud', chosen: cloudSave, reason: 'legacy_tie_cloud_authoritative' }
+    : { winner: 'local', chosen: localSave, reason: 'legacy_tie_local_authoritative' };
 }
 
 /**
@@ -366,9 +428,12 @@ export function shouldInitCrazyGamesSDK(
 }
 
 export class PortalSDKBridge {
-  private initialized = false;
-  private sdkInitAttempted = false;
-  private initPromise: Promise<void> | null = null;
+  private initStatus: SDKInitStatus = 'idle';
+  private sdkInitSucceeded = false;
+  private activeInitPromise: Promise<void> | null = null;
+  private inFlightSdkInitPromise: Promise<void> | null = null;
+  private autoRetryCount = 0;
+  private autoRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private crazyGamesActive = false;
   private environmentName: string = 'standalone';
   private loadingStarted = false;
@@ -395,11 +460,14 @@ export class PortalSDKBridge {
   private sessionStartMs = Date.now();
   private muteListeners = new Set<(platformMuted: boolean) => void>();
   private adsStateListeners = new Set<(availability: AdAvailability) => void>();
+  private readyListeners = new Set<() => void>();
 
   private readonly launchModeOverride?: CrazyGamesLaunchMode;
   private readonly scriptWaitTimeoutMs?: number;
   private readonly initTimeoutMs: number;
   private readonly adSafetyTimeoutMs: number;
+  private readonly maxAutoRetries: number;
+  private readonly autoRetryBaseDelayMs: number;
   private readonly getWindowFn: () =>
     | (Window & { CrazyGames?: { SDK?: CrazyGamesSDKv3 }; PokiSDK?: PokiSDKLike })
     | null;
@@ -410,6 +478,8 @@ export class PortalSDKBridge {
     this.scriptWaitTimeoutMs = options.scriptWaitTimeoutMs;
     this.initTimeoutMs = options.initTimeoutMs ?? 5000;
     this.adSafetyTimeoutMs = options.adSafetyTimeoutMs ?? 45_000;
+    this.maxAutoRetries = options.maxAutoRetries ?? 2;
+    this.autoRetryBaseDelayMs = options.autoRetryBaseDelayMs ?? 1500;
     this.getWindowFn =
       options.getWindow ??
       (() =>
@@ -475,6 +545,16 @@ export class PortalSDKBridge {
     }
   }
 
+  private notifyReady(): void {
+    for (const listener of this.readyListeners) {
+      try {
+        listener();
+      } catch {
+        // Ignore subscriber errors
+      }
+    }
+  }
+
   private setPlatformMuted(muted: boolean): void {
     const next = Boolean(muted || this.readQueryMuteAudio());
     if (this.platformMuted === next) return;
@@ -511,7 +591,6 @@ export class PortalSDKBridge {
       scriptEl = null;
     }
 
-    // If neither on portal nor has the SDK script tag, don't stall startup
     if (!scriptEl && !isLikelyPortal) {
       return Promise.resolve(null);
     }
@@ -541,7 +620,7 @@ export class PortalSDKBridge {
       const pollTimer = setInterval(() => {
         const sdk = this.getCrazyGames();
         if (sdk) finish(sdk);
-      }, 60);
+      }, 40);
 
       const timeoutTimer = setTimeout(() => {
         finish(this.getCrazyGames());
@@ -575,16 +654,82 @@ export class PortalSDKBridge {
     }
   }
 
+  private clearAutoRetryTimer(): void {
+    if (this.autoRetryTimer) {
+      clearTimeout(this.autoRetryTimer);
+      this.autoRetryTimer = null;
+    }
+  }
+
+  private scheduleAutoRetryIfEligible(): void {
+    if (this.sdkInitSucceeded || this.initStatus !== 'failed') return;
+    if (this.autoRetryCount >= this.maxAutoRetries || this.autoRetryTimer) return;
+    const delayMs = this.autoRetryBaseDelayMs * (this.autoRetryCount + 1);
+    this.autoRetryCount += 1;
+    this.autoRetryTimer = setTimeout(() => {
+      this.autoRetryTimer = null;
+      if (this.initStatus === 'failed') {
+        void this.init();
+      }
+    }, delayMs);
+  }
+
+  private async finalizeResolvedSDK(sdk: CrazyGamesSDKv3): Promise<void> {
+    if (this.sdkInitSucceeded) return;
+    this.sdkInitSucceeded = true;
+    this.clearAutoRetryTimer();
+
+    const env = sdk.environment ?? 'disabled';
+    this.environmentName = env;
+    this.crazyGamesActive = env !== 'disabled';
+    this.initStatus = 'ready';
+
+    if (this.crazyGamesActive) {
+      this.loadingStart();
+      if (sdk.game?.settings?.muteAudio !== undefined) {
+        this.setPlatformMuted(Boolean(sdk.game.settings.muteAudio));
+      }
+      sdk.game?.addSettingsChangeListener?.((settings) => {
+        if (settings && typeof settings.muteAudio === 'boolean') {
+          this.setPlatformMuted(settings.muteAudio);
+        }
+      });
+      if (this.getLaunchMode() === 'full') {
+        this.adblockDetected = await this.probeAdblock(sdk);
+      }
+      if (this.gameplayActive && !this.adInProgress && !this.adRequestPending) {
+        this.syncGameplayStateToSDK();
+      }
+    }
+
+    this.notifyAdsStateChanged();
+    this.notifyReady();
+  }
+
   /**
-   * Initializes CrazyGames SDK v3 asynchronously (strict single-flight, safe standalone fallback).
-   * Never accesses any SDK properties before `sdk.init()` resolves.
+   * Initializes CrazyGames SDK v3 with safe recovery & retry:
+   * - If already ready or standalone: resolves immediately without re-initializing.
+   * - If currently initializing: returns the active in-flight promise (no duplicate `SDK.init()`).
+   * - If a previous attempt timed out while `SDK.init()` was still pending: re-awaits the SAME
+   *   in-flight `SDK.init()` promise (never invokes `SDK.init()` twice!).
+   * - If script arrived late or `SDK.init()` rejected: retries cleanly and never caches failure as ready.
    */
   public init(): Promise<void> {
-    if (this.initPromise) return this.initPromise;
-    this.sessionStartMs = Date.now();
+    if (this.initStatus === 'ready' || this.initStatus === 'standalone') {
+      return Promise.resolve();
+    }
+    if (this.activeInitPromise) {
+      return this.activeInitPromise;
+    }
+
+    this.clearAutoRetryTimer();
+    this.initStatus = 'initializing';
+    if (this.sessionStartMs <= 0) {
+      this.sessionStartMs = Date.now();
+    }
     this.platformMuted = this.readQueryMuteAudio();
 
-    this.initPromise = (async () => {
+    const attemptPromise = (async () => {
       const w = this.getWindowFn();
       const doc = this.getDocumentFn();
       const hostname = w?.location?.hostname ?? '';
@@ -599,7 +744,7 @@ export class PortalSDKBridge {
       if (!shouldInitCrazyGamesSDK(hostname, referrer, inIframe)) {
         this.crazyGamesActive = false;
         this.environmentName = 'standalone';
-        this.initialized = true;
+        this.initStatus = 'standalone';
         this.notifyAdsStateChanged();
         return;
       }
@@ -610,79 +755,91 @@ export class PortalSDKBridge {
       if (!sdk || typeof sdk.init !== 'function') {
         this.crazyGamesActive = false;
         this.environmentName = 'script_unavailable';
-        this.initialized = true;
+        this.initStatus = 'failed';
         this.notifyAdsStateChanged();
+        this.scheduleAutoRetryIfEligible();
         return;
       }
-
-      if (this.sdkInitAttempted) {
-        this.initialized = true;
-        this.notifyAdsStateChanged();
-        return;
-      }
-      this.sdkInitAttempted = true;
 
       try {
-        let sdkInitResolved = false;
-        let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
-        const initCall = Promise.resolve(sdk.init()).then(() => {
-          sdkInitResolved = true;
-        });
+        // Reuse existing in-flight SDK.init() promise if a prior attempt timed out while still pending
+        if (!this.inFlightSdkInitPromise) {
+          this.inFlightSdkInitPromise = Promise.resolve(sdk.init()).then(
+            () => {
+              // Keep reference until finalized; clears on rejection only
+            },
+            (err) => {
+              this.inFlightSdkInitPromise = null;
+              throw err;
+            },
+          );
+        }
 
-        await Promise.race([
-          initCall,
-          new Promise<void>((resolve) => {
-            timeoutHandle = setTimeout(resolve, this.initTimeoutMs);
+        let sdkResolved = false;
+        let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+        const raceResult = await Promise.race<'resolved' | 'timeout'>([
+          this.inFlightSdkInitPromise.then(() => {
+            sdkResolved = true;
+            return 'resolved';
+          }),
+          new Promise<'timeout'>((resolve) => {
+            timeoutHandle = setTimeout(() => resolve('timeout'), this.initTimeoutMs);
           }),
         ]);
         if (timeoutHandle) clearTimeout(timeoutHandle);
 
-        // CRITICAL: Never touch sdk.environment / sdk.game / sdk.ad / sdk.data unless sdk.init() resolved!
-        if (!sdkInitResolved) {
+        // CRITICAL: Never access any SDK properties if SDK.init() has not resolved!
+        if (raceResult !== 'resolved' || !sdkResolved) {
           this.crazyGamesActive = false;
           this.environmentName = 'timeout';
-          this.initialized = true;
+          this.initStatus = 'failed';
           this.notifyAdsStateChanged();
+          this.scheduleAutoRetryIfEligible();
           return;
         }
 
-        const env = sdk.environment ?? 'disabled';
-        this.environmentName = env;
-        this.crazyGamesActive = env !== 'disabled';
-
-        if (this.crazyGamesActive) {
-          this.loadingStart();
-          if (sdk.game?.settings?.muteAudio !== undefined) {
-            this.setPlatformMuted(Boolean(sdk.game.settings.muteAudio));
-          }
-          sdk.game?.addSettingsChangeListener?.((settings) => {
-            if (settings && typeof settings.muteAudio === 'boolean') {
-              this.setPlatformMuted(settings.muteAudio);
-            }
-          });
-          // Only probe adblock when running in Full Launch mode
-          if (this.getLaunchMode() === 'full') {
-            this.adblockDetected = await this.probeAdblock(sdk);
-          }
-          // Flush gameplayStart if player entered active gameplay while SDK was still initializing
-          if (this.gameplayActive && !this.adInProgress && !this.adRequestPending) {
-            this.emitGameplayStartToSDK();
-          }
-        }
+        await this.finalizeResolvedSDK(sdk);
       } catch {
+        this.inFlightSdkInitPromise = null;
         this.crazyGamesActive = false;
         this.environmentName = 'error';
+        this.initStatus = 'failed';
+        this.notifyAdsStateChanged();
+        this.scheduleAutoRetryIfEligible();
       }
-
-      this.initialized = true;
-      this.notifyAdsStateChanged();
     })();
 
-    return this.initPromise;
+    this.activeInitPromise = attemptPromise;
+    void attemptPromise.finally(() => {
+      if (this.activeInitPromise === attemptPromise) {
+        this.activeInitPromise = null;
+      }
+    });
+
+    return attemptPromise;
   }
 
+  /**
+   * Explicitly retries initialization if a previous attempt failed (late script, timeout, or rejection).
+   * Safe no-op if already initialized (`ready` or `standalone`).
+   */
+  public async retryInit(): Promise<boolean> {
+    if (this.initStatus === 'ready') return true;
+    if (this.initStatus === 'standalone') return false;
+    await this.init();
+    return this.getInitStatus() === 'ready';
+  }
+
+  public getInitStatus(): SDKInitStatus {
+    return this.initStatus;
+  }
+
+  /**
+   * Returns true ONLY when SDK initialization succeeded (`ready`) or running intentionally outside
+   * CrazyGames (`standalone`). NEVER returns true for a failed/timed-out/unavailable SDK attempt.
+   */
   public isInitialized(): boolean {
-    return this.initialized;
+    return this.initStatus === 'ready' || this.initStatus === 'standalone';
   }
 
   public getEnvironment(): string {
@@ -690,7 +847,7 @@ export class PortalSDKBridge {
   }
 
   public isInsideCrazyGames(): boolean {
-    return this.crazyGamesActive && Boolean(this.getCrazyGames());
+    return this.sdkInitSucceeded && this.crazyGamesActive && Boolean(this.getCrazyGames());
   }
 
   public getLifecycleCounts(): LifecycleCounts {
@@ -737,8 +894,26 @@ export class PortalSDKBridge {
     };
   }
 
+  /**
+   * Fires when CrazyGames SDK transitions to `'ready'` (including after a late script or timeout retry).
+   */
+  public onReady(listener: () => void): () => void {
+    this.readyListeners.add(listener);
+    return () => {
+      this.readyListeners.delete(listener);
+    };
+  }
+
+  public disposeTimers(): void {
+    this.clearAutoRetryTimer();
+    if (this.pendingGameplaySyncTimer) {
+      clearTimeout(this.pendingGameplaySyncTimer);
+      this.pendingGameplaySyncTimer = null;
+    }
+  }
+
   public loadingStart(): void {
-    if (this.loadingStarted || this.loadingStopped || !this.crazyGamesActive) return;
+    if (this.loadingStarted || this.loadingStopped || !this.isInsideCrazyGames()) return;
     this.loadingStarted = true;
     this.lifecycleCounts.loadingStart += 1;
     try {
@@ -749,7 +924,7 @@ export class PortalSDKBridge {
   }
 
   public loadingStop(): void {
-    if (this.loadingStopped || !this.crazyGamesActive) return;
+    if (this.loadingStopped || !this.isInsideCrazyGames()) return;
     if (!this.loadingStarted) {
       this.loadingStart();
     }
@@ -767,6 +942,8 @@ export class PortalSDKBridge {
       clearTimeout(this.pendingGameplaySyncTimer);
       this.pendingGameplaySyncTimer = null;
     }
+    if (!this.isInsideCrazyGames() && !this.getPoki()) return;
+
     const desiredActive = this.gameplayActive && !this.adInProgress && !this.adRequestPending;
     if (desiredActive === this.sdkGameplayReportedActive) return;
 
@@ -791,7 +968,7 @@ export class PortalSDKBridge {
       this.lastGameplayStartSdkMs = now;
       this.lifecycleCounts.gameplayStart += 1;
       try {
-        if (this.crazyGamesActive) {
+        if (this.isInsideCrazyGames()) {
           this.getCrazyGames()?.game?.gameplayStart?.();
         }
         this.getPoki()?.gameplayStart?.();
@@ -802,7 +979,7 @@ export class PortalSDKBridge {
       this.lastGameplayStopSdkMs = now;
       this.lifecycleCounts.gameplayStop += 1;
       try {
-        if (this.crazyGamesActive) {
+        if (this.isInsideCrazyGames()) {
           this.getCrazyGames()?.game?.gameplayStop?.();
         }
         this.getPoki()?.gameplayStop?.();
@@ -812,15 +989,11 @@ export class PortalSDKBridge {
     }
   }
 
-  private emitGameplayStartToSDK(): void {
-    this.syncGameplayStateToSDK();
-  }
-
   public gameplayStart(): void {
     if (this.gameplayActive || this.adInProgress || this.adRequestPending) return;
     this.gameplayActive = true;
-    if (!this.initialized && this.initPromise) {
-      // Will flush once SDK.init() completes
+    if (!this.sdkInitSucceeded) {
+      // Will flush automatically if/when SDK.init() succeeds
       return;
     }
     this.syncGameplayStateToSDK();
@@ -829,18 +1002,19 @@ export class PortalSDKBridge {
   public gameplayStop(): void {
     if (!this.gameplayActive) return;
     this.gameplayActive = false;
-    if (!this.initialized && this.initPromise) {
+    if (!this.sdkInitSucceeded) {
       return;
     }
     this.syncGameplayStateToSDK();
   }
 
   public happytime(intensity = 0.85): void {
+    if (!this.isInsideCrazyGames() && !this.getPoki()) return;
     const now = Date.now();
     if (now - this.lastHappytimeMs < 1500) return;
     this.lastHappytimeMs = now;
     try {
-      if (this.crazyGamesActive) {
+      if (this.isInsideCrazyGames()) {
         this.getCrazyGames()?.game?.happytime?.();
       }
       this.getPoki()?.happyTime?.(intensity);
@@ -849,20 +1023,12 @@ export class PortalSDKBridge {
     }
   }
 
-  /**
-   * Requests a CrazyGames Rewarded Ad.
-   * STRICT RULES:
-   *  - Never grants a reward without an explicit SDK `adFinished` callback.
-   *  - Single-flight lock prevents duplicate requests & duplicate reward grants.
-   *  - In Basic Launch mode, returns `'disabled'` immediately without touching SDK.ad.
-   *  - Transient errors (`unfilled`, `adCooldown`, `other`) DO NOT permanently disable ads.
-   */
   public requestRewardedAd(hooks: AdLifecycleHooks): Promise<RewardedAdResult> {
     if (this.adRequestPending || this.adInProgress) {
       return Promise.resolve({ outcome: 'error', errorCode: 'other' });
     }
     const availability = this.getAdsAvailability();
-    const sdk = this.getCrazyGames();
+    const sdk = this.isInsideCrazyGames() ? this.getCrazyGames() : null;
     if (availability !== 'available' || !sdk?.ad?.requestAd) {
       return Promise.resolve({
         outcome: 'disabled',
@@ -902,7 +1068,6 @@ export class PortalSDKBridge {
           },
           adFinished: () => {
             clearTimeout(safetyTimer);
-            // Watching a rewarded ad resets the midgame ad cooldown per CrazyGames policy
             this.lastMidgameAdMs = Date.now();
             finish(resolve, { outcome: 'rewarded', grantId });
           },
@@ -919,7 +1084,6 @@ export class PortalSDKBridge {
               this.adblockDetected = true;
               this.notifyAdsStateChanged();
             }
-            // Note: transient 'unfilled' / 'adCooldown' / 'other' do NOT permanently disable ads!
             finish(resolve, { outcome: 'error', errorCode: code });
           },
         });
@@ -930,10 +1094,6 @@ export class PortalSDKBridge {
     });
   }
 
-  /**
-   * Requests a safe cooldown-gated CrazyGames Midgame Ad at natural break points.
-   * Skips cleanly during Basic Launch, adblock, onboarding/tutorial, Rush Hour, or cooldown.
-   */
   public requestMidgameAd(
     isOnboardingOrTutorial: boolean,
     isRushHourActive: boolean,
@@ -951,7 +1111,7 @@ export class PortalSDKBridge {
 
     if (!ready) return Promise.resolve(false);
 
-    const sdk = this.getCrazyGames();
+    const sdk = this.isInsideCrazyGames() ? this.getCrazyGames() : null;
     if (!sdk?.ad?.requestAd) {
       return Promise.resolve(false);
     }
@@ -1008,9 +1168,6 @@ export class PortalSDKBridge {
     });
   }
 
-  /**
-   * Reads strictly from browser localStorage (used for standalone mode & pre-hydration display).
-   */
   public getLocalItem(key: string): string | null {
     try {
       const w = this.getWindowFn();
@@ -1020,15 +1177,13 @@ export class PortalSDKBridge {
     }
   }
 
-  /**
-   * Reads strictly from CrazyGames Data Module (`SDK.data.getItem`).
-   * Returns `{ ok: false, value: null }` if unavailable or throwing so callers never treat
-   * a transient read error as an empty cloud save.
-   */
   public getCloudOnlyItem(key: string): CloudReadResult {
     try {
+      if (!this.isInsideCrazyGames()) {
+        return { ok: false, value: null };
+      }
       const sdk = this.getCrazyGames();
-      if (!this.crazyGamesActive || !sdk?.data?.getItem) {
+      if (!sdk?.data?.getItem) {
         return { ok: false, value: null };
       }
       const val = sdk.data.getItem(key);
@@ -1038,21 +1193,16 @@ export class PortalSDKBridge {
     }
   }
 
-  /**
-   * Authoritative persistence writer:
-   * - Inside CrazyGames: writes authoritatively to `SDK.data.setItem` (handles both logged-in
-   *   cloud sync and guest storage + automatic guest-to-account migration). Falls back to
-   *   localStorage ONLY if `SDK.data.setItem` fails.
-   * - Outside CrazyGames (standalone): writes to `localStorage`.
-   */
   public setAuthoritativeItem(key: string, value: string): 'cloud' | 'local' | 'failed' {
-    const sdk = this.getCrazyGames();
-    if (this.crazyGamesActive && sdk?.data?.setItem) {
-      try {
-        sdk.data.setItem(key, value);
-        return 'cloud';
-      } catch {
-        // Fall through to localStorage backup so player progress is never dropped on SDK write error
+    if (this.isInsideCrazyGames()) {
+      const sdk = this.getCrazyGames();
+      if (sdk?.data?.setItem) {
+        try {
+          sdk.data.setItem(key, value);
+          return 'cloud';
+        } catch {
+          // Fall through to localStorage backup on transient SDK write failure
+        }
       }
     }
     try {
@@ -1067,14 +1217,10 @@ export class PortalSDKBridge {
     return 'failed';
   }
 
-  /**
-   * Removes save key from both CrazyGames Data Module (when active) and localStorage.
-   */
   public removeAuthoritativeItem(key: string): void {
     try {
-      const sdk = this.getCrazyGames();
-      if (this.crazyGamesActive && sdk?.data?.removeItem) {
-        sdk.data.removeItem(key);
+      if (this.isInsideCrazyGames()) {
+        this.getCrazyGames()?.data?.removeItem?.(key);
       }
     } catch {
       // Safe no-op
@@ -1087,25 +1233,16 @@ export class PortalSDKBridge {
     }
   }
 
-  /**
-   * Backward-compatible reader (prefers CrazyGames SDK.data when active, else localStorage).
-   */
   public getCloudItem(key: string): string | null {
     const cloud = this.getCloudOnlyItem(key);
     if (cloud.ok && cloud.value !== null) return cloud.value;
     return this.getLocalItem(key);
   }
 
-  /**
-   * Backward-compatible writer delegating to authoritative storage.
-   */
   public setCloudItem(key: string, value: string): void {
     this.setAuthoritativeItem(key, value);
   }
 
-  /**
-   * Backward-compatible remover delegating to authoritative storage.
-   */
   public removeCloudItem(key: string): void {
     this.removeAuthoritativeItem(key);
   }

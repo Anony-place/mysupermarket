@@ -2619,11 +2619,27 @@ export function sanitizeSaveState(raw: unknown): SaveState {
   };
 }
 
+function cloneWorldStoreSnapshot(snap: WorldStoreSnapshot): WorldStoreSnapshot {
+  return {
+    unlockedZones: [...snap.unlockedZones],
+    padProgress: { ...snap.padProgress },
+    shelfStock: { ...snap.shelfStock },
+    warehouseStock: { ...snap.warehouseStock },
+    priceTiers: { ...snap.priceTiers },
+  };
+}
+
 /**
  * Deterministic Cloud <-> Local save reconciliation:
- * Keeps ALL mutable transactional state (cash, stock, zones, upgrades, quests) strictly
- * from the winning `preferred` snapshot (zero unsafe field splicing), while retaining
- * additive account-level unlocks (other worlds' snapshots, cosmetics, achievements, milestones).
+ * - ALL transactional progress (`cash`, `xp`, `level`, `dayNumber`, `shelfStock`, `warehouseStock`,
+ *   `unlockedZones`, `padProgress`, `upgrades`, `priceTiers`, `dailyQuests`, `activeWorldId`, etc.)
+ *   comes strictly from `preferred` (the timestamp-winning snapshot).
+ * - Account-level monotonic unlocks (`unlockedWorlds`, `ownedSkins`, `ownedPets`, `ownedThemes`,
+ *   `claimedAchievements`, `claimedStageMilestones`, `claimedStarMilestones`, `comboBundlesSold`,
+ *   `inspectionsPassed`) are preserved across both snapshots.
+ * - For conflicting `worldSnapshots[worldId]`: `preferred` ALWAYS wins for any world present in
+ *   `preferred` (and for `preferred.activeWorldId`); snapshots that exist ONLY on `other` are
+ *   carried over as deep clones so progress in another unlocked world is retained without splicing.
  */
 export function reconcileSaveSnapshots(
   localSave: SaveState,
@@ -2631,14 +2647,25 @@ export function reconcileSaveSnapshots(
   preferred: SaveState,
 ): SaveState {
   const other = preferred === localSave ? cloudSave : localSave;
-  const mergedWorldSnapshots: Partial<Record<WorldId, WorldStoreSnapshot>> = {
-    ...(other.worldSnapshots ?? {}),
-    ...(preferred.worldSnapshots ?? {}),
-  };
+  const unlockedWorlds = Array.from(
+    new Set<WorldId>([...preferred.unlockedWorlds, ...other.unlockedWorlds]),
+  );
+
+  const mergedWorldSnapshots: Partial<Record<WorldId, WorldStoreSnapshot>> = {};
+  for (const worldId of unlockedWorlds) {
+    const prefSnap = preferred.worldSnapshots?.[worldId];
+    const otherSnap = other.worldSnapshots?.[worldId];
+    if (prefSnap) {
+      mergedWorldSnapshots[worldId] = cloneWorldStoreSnapshot(prefSnap);
+    } else if (otherSnap && worldId !== preferred.activeWorldId) {
+      mergedWorldSnapshots[worldId] = cloneWorldStoreSnapshot(otherSnap);
+    }
+  }
+
   return {
     ...preferred,
     updatedAtMs: Math.max(preferred.updatedAtMs ?? 0, other.updatedAtMs ?? 0),
-    unlockedWorlds: Array.from(new Set([...preferred.unlockedWorlds, ...other.unlockedWorlds])),
+    unlockedWorlds,
     worldSnapshots: mergedWorldSnapshots,
     ownedSkins: Array.from(new Set([...preferred.ownedSkins, ...other.ownedSkins])),
     ownedPets: Array.from(new Set([...preferred.ownedPets, ...other.ownedPets])),

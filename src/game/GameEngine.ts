@@ -41,6 +41,7 @@ import {
   AdAvailability,
   computeEffectiveMute,
   isDefaultEmptySave,
+  parseRawSaveJson,
   portalSDK,
   resolveSaveConflict,
 } from '../systems/portalSDK';
@@ -226,6 +227,7 @@ export class GameEngine {
   private lastSaveSyncStatus = 'pending';
   private unsubscribeMute: (() => void) | null = null;
   private unsubscribeAdsState: (() => void) | null = null;
+  private unsubscribeReady: (() => void) | null = null;
   private activeMarketTrend: ActiveMarketTrendState | null = null;
   private inspectionTimer = INSPECTION_INTERVAL_SEC;
   private lastInspection: QualityInspectionReport | null = null;
@@ -389,10 +391,19 @@ export class GameEngine {
     this.unsubscribeAdsState = portalSDK.onAdsStateChange(() => {
       this.emitHUD();
     });
-    void portalSDK.init().then(() => {
+    this.unsubscribeReady = portalSDK.onReady(() => {
       if (this.disposed) return;
       this.syncEffectiveAudioMute();
       this.hydrateFromCloudSave();
+      portalSDK.loadingStop();
+      this.emitHUD();
+    });
+    void portalSDK.init().then(() => {
+      if (this.disposed) return;
+      this.syncEffectiveAudioMute();
+      if (!this.cloudHydrated) {
+        this.hydrateFromCloudSave();
+      }
       portalSDK.loadingStop();
       this.emitHUD();
     });
@@ -660,6 +671,7 @@ export class GameEngine {
         lastInspection: this.lastInspection ? { ...this.lastInspection } : null,
         portalState: {
           sdkInitialized: portalSDK.isInitialized(),
+          initStatus: portalSDK.getInitStatus(),
           environment: portalSDK.getEnvironment(),
           launchMode: portalSDK.getLaunchMode(),
           insideCrazyGames: portalSDK.isInsideCrazyGames(),
@@ -707,13 +719,9 @@ export class GameEngine {
   }
 
   private loadSave(): SaveState {
-    try {
-      const raw = portalSDK.getLocalItem(SAVE_STORAGE_KEY);
-      if (!raw) return createInitialSaveState();
-      return sanitizeSaveState(JSON.parse(raw));
-    } catch {
-      return createInitialSaveState();
-    }
+    const parsed = parseRawSaveJson(portalSDK.getLocalItem(SAVE_STORAGE_KEY));
+    if (!parsed) return createInitialSaveState();
+    return sanitizeSaveState(parsed);
   }
 
   private hydrateFromCloudSave(): void {
@@ -733,10 +741,11 @@ export class GameEngine {
 
       let cloudSave: SaveState | null = null;
       if (cloudRead.value) {
-        try {
-          cloudSave = sanitizeSaveState(JSON.parse(cloudRead.value));
-        } catch {
-          cloudSave = null;
+        const parsedCloud = parseRawSaveJson(cloudRead.value);
+        if (parsedCloud) {
+          cloudSave = sanitizeSaveState(parsedCloud);
+        } else {
+          this.lastSaveSyncStatus = 'cloud_corrupt_ignored';
         }
       }
 
@@ -3406,7 +3415,10 @@ export class GameEngine {
     this.unsubscribeMute = null;
     this.unsubscribeAdsState?.();
     this.unsubscribeAdsState = null;
+    this.unsubscribeReady?.();
+    this.unsubscribeReady = null;
     portalSDK.gameplayStop();
+    portalSDK.disposeTimers();
     cancelAnimationFrame(this.rafId);
     window.clearTimeout(this.timerId);
     window.removeEventListener('resize', this.handleResize);
